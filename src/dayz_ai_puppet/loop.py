@@ -39,6 +39,7 @@ class DayZAILoop:
             timeout=settings.server_state_timeout,
         )
         self._running = False
+        self._dead = False
 
     def run(self) -> None:
         self._running = True
@@ -80,7 +81,13 @@ class DayZAILoop:
             self._execute_action(action)
 
         if game_state_obj.health <= 0:
-            self._handle_death(state_dict, screenshot_b64)
+            # Record death only on the transition into death, not every tick
+            # while health stays <= 0.
+            if not self._dead:
+                self._dead = True
+                self._handle_death(state_dict, screenshot_b64)
+        elif self._dead:
+            self._dead = False
 
     def shutdown(self) -> None:
         self._running = False
@@ -127,6 +134,6 @@ class DayZAILoop:
         self.memory.record_death(
             cause="unknown",
             position=pos,
-            screenshot_b64=screenshot_b64[:200],
+            screenshot_b64=screenshot_b64,
             lesson_learned="Died here — avoid this area or approach differently",
         )
