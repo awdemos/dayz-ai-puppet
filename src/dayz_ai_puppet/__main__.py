@@ -6,6 +6,9 @@ import argparse
 import logging
 import signal
 import sys
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 from dayz_ai_puppet.config import Settings
 from dayz_ai_puppet.loop import DayZAILoop
@@ -32,7 +35,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    settings = Settings(_env_file=args.config)
+    if args.config:
+        load_dotenv(Path(args.config))
+
+    settings = Settings()
 
     if args.tick_rate is not None:
         settings.tick_rate = args.tick_rate

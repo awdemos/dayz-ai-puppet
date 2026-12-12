@@ -12,6 +12,8 @@ class TestDayZVision:
         mock_img.resize.return_value = mock_img
         mock_image.frombytes.return_value = mock_img
         mock_image.LANCZOS = 1
+        mock_image.Resampling = MagicMock()
+        mock_image.Resampling.LANCZOS = 1
 
         mock_sct = MagicMock()
         mock_sct.monitors = [{}, {"top": 0, "left": 0, "width": 1920, "height": 1080}]

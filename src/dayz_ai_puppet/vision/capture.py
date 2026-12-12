@@ -32,7 +32,7 @@ class DayZVision:
             shot = sct.grab(mon)
             img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         if img.size != (self.width, self.height):
-            img = img.resize((self.width, self.height), Image.LANCZOS)
+            img = img.resize((self.width, self.height), Image.Resampling.LANCZOS)
         return img
 
     def capture_base64(self) -> str:
