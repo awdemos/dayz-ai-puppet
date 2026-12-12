@@ -29,7 +29,7 @@ class Action:
 
     @property
     def duration(self) -> float:
-        return self.params.get("duration", 1.0)
+        return float(self.params.get("duration", 1.0))
 
     def is_valid(self) -> bool:
         return _validate_action(self)
