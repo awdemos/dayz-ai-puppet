@@ -10,12 +10,25 @@ from collections import deque
 from typing import Any
 
 from openai import OpenAI
+from openai.types.chat import (
+    ChatCompletionAssistantMessageParam,
+    ChatCompletionContentPartImageParam,
+    ChatCompletionContentPartTextParam,
+    ChatCompletionSystemMessageParam,
+    ChatCompletionUserMessageParam,
+)
 
 from dayz_ai_puppet.agent.actions import Action, ActionType, parse_actions
 from dayz_ai_puppet.agent.prompts import build_system_prompt, format_game_state
 from dayz_ai_puppet.config import Settings
 
 log = logging.getLogger(__name__)
+
+MessageParam = (
+    ChatCompletionSystemMessageParam
+    | ChatCompletionUserMessageParam
+    | ChatCompletionAssistantMessageParam
+)
 
 
 class DayZAgent:
@@ -26,7 +39,9 @@ class DayZAgent:
             base_url=settings.kimi_base_url,
         )
         self.model = settings.kimi_model
-        self.short_term_memory: deque[dict[str, Any]] = deque(maxlen=settings.max_short_term_memory)
+        self.short_term_memory: deque[dict[str, Any]] = deque(
+            maxlen=settings.max_short_term_memory,
+        )
 
     def decide(
         self,
@@ -61,7 +76,7 @@ class DayZAgent:
         screenshot_b64: str,
         game_state: dict[str, Any] | None,
         lessons: list[str] | None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[MessageParam]:
         location = ""
         vitals = None
         if game_state:
@@ -75,13 +90,20 @@ class DayZAgent:
                 "water": game_state.get("water", 100),
             }
 
-        system_prompt = build_system_prompt(lessons=lessons, location=location, vitals=vitals)
+        system_prompt = build_system_prompt(
+            lessons=lessons, location=location, vitals=vitals,
+        )
 
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt},
+        messages: list[MessageParam] = [
+            ChatCompletionSystemMessageParam(role="system", content=system_prompt),
         ]
 
-        messages.extend(list(self.short_term_memory))
+        for memory in self.short_term_memory:
+            messages.append(
+                ChatCompletionAssistantMessageParam(
+                    role="assistant", content=memory["content"],
+                ),
+            )
 
         state_text = ""
         if game_state:
@@ -99,26 +121,72 @@ class DayZAgent:
                 temperature=game_state.get("temperature", 36.0),
             )
 
-        user_content: list[dict[str, Any]] = []
+        user_content: list[
+            ChatCompletionContentPartTextParam | ChatCompletionContentPartImageParam
+        ] = []
         if state_text:
-            user_content.append({"type": "text", "text": state_text})
-        user_content.append({
-            "type": "image_url",
-            "image_url": {"url": screenshot_b64},
-        })
+            user_content.append(
+                ChatCompletionContentPartTextParam(type="text", text=state_text),
+            )
+        user_content.append(
+            ChatCompletionContentPartImageParam(
+                type="image_url",
+                image_url={"url": screenshot_b64},
+            ),
+        )
 
-        messages.append({"role": "user", "content": user_content})
+        messages.append(
+            ChatCompletionUserMessageParam(role="user", content=user_content),
+        )
         return messages
 
     def _parse_response(self, text: str) -> list[Action]:
-        json_match = re.search(r"\{[\s\S]*\}", text)
-        if not json_match:
+        json_text = self._extract_json(text)
+        if json_text is None:
             log.warning("no JSON found in response: %s", text[:200])
             return [Action(type=ActionType.STOP)]
 
         try:
-            data = json.loads(json_match.group())
+            data = json.loads(json_text)
             return parse_actions(data)
         except json.JSONDecodeError as exc:
             log.warning("JSON parse error: %s — text: %s", exc, text[:200])
             return [Action(type=ActionType.STOP)]
+
+    @staticmethod
+    def _extract_json(text: str) -> str | None:
+        """Extract the first balanced JSON object from a response.
+
+        A greedy regex like ``\\{[\\s\\S]*\\}`` grabs from the first ``{``
+        to the last ``}``, so trailing prose containing ``}`` corrupts the
+        payload. Prefer a fenced block, then scan for the first balanced
+        object (string- and escape-aware).
+        """
+        fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+        if fenced:
+            return fenced.group(1)
+        start = text.find("{")
+        if start < 0:
+            return None
+        depth = 0
+        in_string = False
+        escaped = False
+        for i in range(start, len(text)):
+            ch = text[i]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start : i + 1]
+        return None
