@@ -1,295 +1,135 @@
 # DayZ AI Puppet
 
-Embodied AI agent for DayZ — sees through a puppet client, thinks with Kimi 2.6 Vision, acts via input injection.
+An experimental Python agent that plays DayZ. It captures the game window, sends the screenshot plus game state to the Kimi 2.6 Vision model, and injects keyboard and mouse input based on the JSON the model returns.
 
-## Architecture
+## What it does
 
-```
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│  DayZ Client    │     │  AI Controller   │     │  Kimi 2.6       │
-│  (Windows)      │◄───►│  (Python)        │◄───►│  Vision API     │
-│                 │     │                  │     │  (Moonshot AI)  │
-└─────────────────┘     └──────────────────┘     └─────────────────┘
-        ▲                        ▲
-        │                        │
-        ▼                        ▼
-┌─────────────────┐     ┌──────────────────┐
-│  Screen Capture │     │  DayZ Server Mod │
-│  (mss)          │     │  (Enforce Script)│
-└─────────────────┘     └──────────────────┘
-```
+Three pieces fit together:
 
-Three components work together:
+1. **AI controller (Python)** - captures screenshots, sends them to the Kimi 2.6 Vision API, parses the JSON actions that come back, and injects keyboard and mouse input into the DayZ client window.
+2. **DayZ server mod (Enforce Script, DayZ's modding language)** - spawns and tracks an AI player entity on the server and exports game state (health, inventory, position, nearby entities) to a JSON file.
+3. **Kimi 2.6 Vision API** - a multimodal large language model (LLM) that receives the screenshot and a text description of game state and returns survival decisions as JSON.
 
-1. **AI Controller (Python)** — Captures screenshots, sends them to Kimi 2.6 Vision API, parses JSON actions, injects keyboard/mouse input into the DayZ client
-2. **DayZ Server Mod (Enforce Script)** — Spawns and tracks an AI player entity on the server, exports game state (health, inventory, position, nearby entities) to a JSON file
-3. **Kimi 2.6 Vision API** — Multimodal LLM that receives screenshots + game state text and returns survival decisions as JSON
+The controller runs a see-think-act loop: capture, read state, decide, act, repeat.
 
-### Decision Hierarchy
+### Decision hierarchy
 
-- **Reflexes** (hardcoded, sub-100ms): Prone when shot, melee when infected is close, heal when low health
-- **LLM Strategy** (Kimi 2.6, ~2s): All other decisions — movement, looting, navigation, combat tactics
-- **Experience Memory** (RAG): Records deaths and successes; injects relevant past lessons into prompts based on geographic proximity
+- **Reflexes** - hardcoded reactions that fire without a model call: go prone (lie down) when shot, melee when an infected (DayZ's zombie enemies) is close, heal when health is low.
+- **LLM strategy** - everything else goes to the model: movement, looting, navigation, combat tactics.
+- **Experience memory** - deaths and successes are recorded and looked up later, so similar past situations can be included in a prompt. This is retrieval augmented generation (RAG): find records that resemble the current situation, then paste them into the prompt.
 
-## Project Status
+## Project status
 
-**This is untested, experimental code.** It has not been validated against a running DayZ instance. The project includes unit tests (76 passing) for the Python modules with mocked I/O, but no integration or end-to-end testing has been performed. The DayZ server mod has not been compiled or tested in-game.
+This is untested, experimental code. It has not been validated against a running DayZ instance. The repository includes unit tests for the Python modules with mocked I/O, but no integration or end-to-end testing has been performed, and the server mod has not been compiled or tested in game.
 
 Use at your own risk. Expect bugs, missing edge cases, and API incompatibilities.
 
-## Setup
+## Requirements
 
-### What You Need
+| Requirement | Why |
+|-------------|-----|
+| Python 3.11 or newer | Runs the AI controller |
+| Windows | `pydirectinput`, the input injection library, only works on Windows |
+| [uv](https://docs.astral.sh/uv/) or pip | Package installation |
+| DayZ (Steam) | The game the agent plays |
+| DayZ server | Hosts the `@DayZAIPuppet` mod |
+| Kimi API key | Access to the Kimi 2.6 Vision model at [platform.moonshot.cn](https://platform.moonshot.cn) |
 
-| Requirement | Why | Where |
-|-------------|-----|-------|
-| **Python 3.11+** | Runs the AI controller | [python.org](https://python.org) or Windows Store |
-| **Windows** | `pydirectinput` only works on Windows for input injection | — |
-| **[uv](https://docs.astral.sh/uv/)** (recommended) or pip | Package manager | `pip install uv` |
-| **DayZ** (Steam) | The game the AI plays | [Steam Store](https://store.steampowered.com/app/221100/DayZ/) |
-| **DayZ server** | Hosts the `@DayZAIPuppet` mod | Local or rented |
-| **Kimi API key** | Access to the Kimi 2.6 Vision model | [platform.moonshot.cn](https://platform.moonshot.cn) |
+You can develop and run the tests on Linux or macOS. Input injection into a DayZ client needs Windows.
 
-> **No Windows?** You can develop and run tests on Linux/macOS — just can't inject input into a DayZ client without Windows. Set `KIMI_API_KEY` to test the agent's decision-making without a game.
-
----
-
-### Step 1: Get a Kimi API Key
-
-1. Go to [platform.moonshot.cn](https://platform.moonshot.cn) and create an account
-2. Navigate to **API Keys** in the dashboard
-3. Click **Create new key** and copy it
-4. You'll need this for the `.env` file in Step 3
-
-The free tier includes enough credits for testing. The API uses the OpenAI-compatible format, so the project talks to it via the standard `openai` Python SDK.
-
----
-
-### Step 2: Install the AI Controller
+## Install
 
 ```bash
-# Clone the repo
 git clone https://github.com/awdemos/dayz-ai-puppet.git
 cd dayz-ai-puppet
 
-# Install dependencies (using uv — recommended)
+# with uv
 uv venv
 .venv\Scripts\activate        # Windows
-# source .venv/bin/activate   # Linux/macOS (for dev/testing only)
+# source .venv/bin/activate   # Linux/macOS, dev and tests only
 uv pip install -e ".[dev]"
 
-# Or with plain pip
+# or with pip
 python -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
-Verify the install:
+Check the install and run the tests:
 
 ```bash
 python -c "import dayz_ai_puppet; print('OK')"
-# Should print: OK
-
-python -m dayz_ai_puppet --help
-# Should print CLI usage
-```
-
-Run the test suite:
-
-```bash
 python -m pytest tests/ -v
-# All 76 tests should pass
 ```
 
----
-
-### Step 3: Configure
+## Configure
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env` — the only required setting is your API key:
+Open `.env` and set your Kimi API key. `.env.example` lists every setting the controller reads along with its default, so treat that file as the reference for configuration rather than anything written here. The API is billed per use by the provider; check their pricing page.
 
-```ini
-KIMI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
-```
+The controller talks to Kimi through the standard `openai` Python SDK, since the API is OpenAI compatible.
 
-Everything else has sensible defaults. See the full [configuration table](#configuration) below.
+## Server mod
 
----
+The mod runs on the DayZ server, not on the machine running the controller. It spawns an AI player and writes that player's state to a JSON file the controller reads.
 
-### Step 4: Install the DayZ Server Mod
-
-The server mod runs on your DayZ server (not the client machine). It spawns an AI-controlled player and writes its state (health, position, inventory, nearby entities) to a JSON file the Python controller reads.
-
-**Install on the server:**
-
-1. Copy the entire `server-mod/@DayZAIPuppet/` folder to your DayZ server's mod directory:
-   - Typically: `C:\Program Files (x86)\Steam\steamapps\common\DayZServer\`
-   - The `@DayZAIPuppet` folder should sit alongside other `@ModName` folders
-
-2. Add the mod to your server's startup parameters:
+1. Copy `server-mod/@DayZAIPuppet/` into your DayZ server's mod directory, alongside your other `@ModName` folders.
+2. Add it to the server startup parameters:
    ```
    -mod=@DayZAIPuppet
    ```
-   If you already have mods: `-mod=@OtherMod;@DayZAIPuppet`
+   With other mods already present: `-mod=@OtherMod;@DayZAIPuppet`
+3. Restart the server.
 
-3. Start (or restart) the DayZ server
+The repository ships the mod as sources only: `config.cpp` plus Enforce Script files under `Addons/DayZAIPuppet/scripts/`. No build or packing steps are documented in this repo, so whether DayZ will load the folder as-is or whether you need to pack it into a pbo first is something you have to work out with DayZ modding tooling.
 
-**Configure the AI player** (optional):
+## Connecting controller to server state
 
-Create a config file at the server's profile directory. On a typical DayZ server this is:
+The controller reads the state file the mod produces.
 
-```
-C:\Users\<username>\AppData\Local\DayZ\profiles\DayZAIPuppet\config.json
-```
+- **Same machine:** point the state file setting in `.env` at the `state.json` the mod writes.
+- **Different machines:** make the file reachable over a network share or a sync tool, then point the setting at the local path.
 
-Or on a dedicated server: `<server-root>\profiles\DayZAIPuppet\config.json`
+`.env.example` also exposes an HTTP state endpoint setting. Nothing in this repository serves that endpoint, so the file path is the option that works with what is here.
 
-```json
-{
-  "spawn_position": [6000, 0, 6000],
-  "export_interval_seconds": 2,
-  "starter_loadout": ["Rag", "Flashlight", "Battery9V"]
-}
-```
+## Run
 
-| Field | Default | Description |
-|-------|---------|-------------|
-| `spawn_position` | `[6000, 0, 6000]` | X, Y, Z coordinates to spawn the AI player (near the center of Chernarus) |
-| `export_interval_seconds` | `2` | How often the mod writes `state.json` |
-| `starter_loadout` | `["Rag", "Flashlight", "Battery9V"]` | Items to put in the AI player's inventory on spawn |
-
-The mod writes player state to `$profile:DayZAIPuppet/state.json` continuously. This is how the Python controller knows the AI's health, position, and surroundings.
-
----
-
-### Step 5: Connect the Controller to the Server State
-
-The Python controller needs to read the state file the server mod produces. Two options:
-
-**Option A: Shared file (simplest — server and controller on same machine)**
-
-Set `SERVER_STATE_FILE` in `.env` to the path where the mod writes `state.json`:
-
-```ini
-SERVER_STATE_FILE=C:\Users\you\AppData\Local\DayZ\profiles\DayZAIPuppet\state.json
-```
-
-**Option B: File sync / network share (server and controller on different machines)**
-
-Use a network share, SMB mount, or a tool like `rsync`/`syncthing` to make the server's `state.json` accessible to the controller machine, then point `SERVER_STATE_FILE` at it.
-
----
-
-### Step 6: Run
-
-Start DayZ on the client machine, load into the server where the mod is installed, then run the controller:
+Start DayZ on the client machine, load into the server running the mod, then start the controller:
 
 ```bash
 python -m dayz_ai_puppet
 ```
 
-The controller will start the see-think-act loop:
-1. Captures a screenshot of the DayZ window
-2. Reads the AI player's state from the server mod
-3. Checks hardcoded reflexes (being shot → go prone, infected nearby → attack, low health → heal)
-4. Sends the screenshot + state to Kimi 2.6 Vision API for a decision
-5. Executes the returned actions (movement, looking, interacting, etc.)
-6. Repeats every 2 seconds (configurable via `TICK_RATE`)
-
-Press `Ctrl+C` to stop. The controller handles graceful shutdown — it releases all held keys.
-
-#### CLI Options
-
-```
-python -m dayz_ai_puppet [OPTIONS]
-
---config PATH       Path to .env file (default: .env)
---tick-rate FLOAT   Seconds between decision cycles (default: 2.0)
---log-level LEVEL   DEBUG, INFO, WARNING, ERROR (default: INFO)
---no-reflexes       Disable hardcoded combat reflexes
---monitor INT       Monitor index for screen capture (1=primary)
-```
-
-#### Quick Test Without DayZ
-
-To verify the AI controller can talk to the Kimi API without needing DayZ running:
+or, once the package is installed, the console script it declares:
 
 ```bash
-python -c "
-from dayz_ai_puppet.config import Settings
-from dayz_ai_puppet.agent.kimi import DayZAgent
-
-s = Settings()  # reads from .env
-agent = DayZAgent(s)
-# Test with a dummy state — no screenshot
-state = {'health': 1.0, 'position': [6000, 0, 6000]}
-print('Agent initialized. API key loaded:', bool(s.kimi_api_key))
-"
+dayz-ai-puppet
 ```
 
----
+Each cycle captures a screenshot, reads the AI player's state, checks the hardcoded reflexes, asks the model for a decision, and executes the returned actions. Stop it with `Ctrl+C`.
 
-### Troubleshooting
+Run `python -m dayz_ai_puppet --help` for the arguments this build actually accepts.
 
-| Problem | Fix |
-|---------|-----|
-| `ModuleNotFoundError: No module named 'dayz_ai_puppet'` | Make sure you ran `pip install -e ".[dev]"` and activated the venv |
-| `RuntimeError: pydirectinput requires Windows` | Input injection only works on Windows. You can test everything else on Linux/macOS |
-| `openai.AuthenticationError` | Check your `KIMI_API_KEY` in `.env` is correct |
-| `openai.RateLimitError` | You're hitting Kimi API limits. Increase `TICK_RATE` (e.g., 3.0 or 5.0) |
-| Controller starts but DayZ doesn't react | Make sure DayZ is the focused window. The controller sends input to whatever window is active |
-| No state.json from server mod | Check the mod is loaded: look for `@DayZAIPuppet` in the server's startup log. Verify the config path exists |
-| Tests fail on Linux | Some tests mock Windows-only modules — they should still pass. Run `python -m pytest tests/ -v` and check specific failures |
-
----
-
-## Configuration
-
-All settings are loaded from environment variables or a `.env` file. See `.env.example` for the full list.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `KIMI_API_KEY` | *(required)* | Moonshot AI API key — get one at [platform.moonshot.cn](https://platform.moonshot.cn) |
-| `KIMI_BASE_URL` | `https://api.moonshot.ai/v1` | API endpoint (don't change unless you know what you're doing) |
-| `KIMI_MODEL` | `kimi-k2.6` | Model identifier |
-| `TICK_RATE` | `2.0` | Seconds between decision cycles — increase if hitting API rate limits |
-| `CAPTURE_WIDTH` | `1280` | Screenshot resize width (lower = faster API calls, less detail) |
-| `CAPTURE_HEIGHT` | `720` | Screenshot resize height |
-| `CAPTURE_MONITOR` | `1` | Monitor index for screen capture (1 = primary monitor) |
-| `CAPTURE_QUALITY` | `85` | JPEG quality 1–100 (lower = smaller images, faster uploads) |
-| `SERVER_STATE_URL` | `http://localhost:8080/ai-state` | HTTP endpoint for game state (if available) |
-| `SERVER_STATE_FILE` | *(empty)* | File path to `state.json` from the server mod (fallback if HTTP unavailable) |
-| `SERVER_STATE_TIMEOUT` | `5.0` | HTTP request timeout in seconds |
-| `MEMORY_PATH` | `data/experience_memory.json` | Path to store learned experience (deaths, successes) |
-| `MAX_SHORT_TERM_MEMORY` | `20` | Number of recent interactions kept in context |
-| `REFLEX_ENABLED` | `true` | Enable hardcoded combat reflexes (prone when shot, attack infected, heal when low) |
-| `REFLEX_MELEE_RANGE` | `3.0` | Distance in meters to trigger melee reflex on infected |
-| `REFLEX_LOW_HEALTH_THRESHOLD` | `0.3` | Health fraction (0–1) below which the heal reflex triggers |
-| `LANDMARK_DB_PATH` | `data/landmarks.json` | Path to custom landmark database (built-in Chernarus landmarks used if absent) |
-| `LOG_LEVEL` | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
-
----
-
-## Module Reference
+## Module reference
 
 | Module | Description |
 |--------|-------------|
-| `config.py` | Environment variable configuration via pydantic-settings |
+| `config.py` | Settings loaded from environment variables and `.env` via pydantic-settings |
 | `vision/capture.py` | Screen capture with mss, resize, base64 JPEG encoding |
-| `input/controller.py` | Keyboard/mouse input injection via pydirectinput |
-| `agent/kimi.py` | Kimi 2.6 Vision API client using OpenAI SDK |
+| `input/controller.py` | Keyboard and mouse injection via pydirectinput |
+| `agent/kimi.py` | Kimi Vision API client built on the OpenAI SDK |
 | `agent/actions.py` | Action types, JSON parsing, parameter validation |
 | `agent/prompts.py` | System prompt construction and game state formatting |
-| `memory/experience.py` | Death/success recording with JSON persistence |
-| `memory/vector_store.py` | Proximity-based and feature-based similarity search |
-| `navigation/gps.py` | Chernarus landmark database, bearing/distance calculations |
-| `reflexes/combat.py` | Hardcoded combat reflexes (prone, melee, heal) |
-| `server/state_client.py` | HTTP/file game state polling with retry |
-| `loop.py` | Main see-think-act loop |
-| `__main__.py` | CLI entry point with signal handling |
+| `memory/experience.py` | Death and success recording with JSON persistence |
+| `memory/vector_store.py` | Similarity search over past experience |
+| `navigation/gps.py` | Chernarus (the game's default map) landmark data, bearing and distance math |
+| `reflexes/combat.py` | Hardcoded combat reflexes: prone, melee, heal |
+| `server/state_client.py` | Game state polling from file or HTTP |
+| `loop.py` | The see-think-act loop |
+| `__main__.py` | CLI entry point |
 
 ## License
 
