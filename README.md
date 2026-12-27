@@ -1,5 +1,12 @@
 # DayZ AI Puppet
 
+<!-- product-intro-video -->
+<a href="https://github.com/awdemos/dayz-ai-puppet/releases/download/intro-video/awdemos-dayz-ai-puppet-intro.mp4"><img src="https://github.com/awdemos/dayz-ai-puppet/releases/download/intro-video/awdemos-dayz-ai-puppet-preview.gif" alt="DayZ AI Puppet intro video preview (click for full video with sound)" width="100%"></a>
+
+<p align="center"><a href="https://github.com/awdemos/dayz-ai-puppet/releases/download/intro-video/awdemos-dayz-ai-puppet-intro.mp4">Watch or download the intro video with sound (MP4)</a> | <a href="https://github.com/awdemos/dayz-ai-puppet/releases/download/intro-video/awdemos-dayz-ai-puppet-poster.jpg">Poster image</a></p>
+<!-- /product-intro-video -->
+
+
 An experimental Python agent that plays DayZ. It captures the game window, sends the screenshot plus game state to the Kimi 2.6 Vision model, and injects keyboard and mouse input based on the JSON the model returns.
 
 ## What it does
