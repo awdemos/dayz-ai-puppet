@@ -442,13 +442,20 @@ every 5s. Frost (a real Proton client) stayed connected throughout.
 |---|---|---|---|---|---|---|
 | 10 | 1.0524 | 4.21 | 8/10 (fixed by clear-box/unstick below) | 204.5m | 56 (53 directed) | 100% |
 | 25 | 1.0524 | 4.21 | 23/25 | 242.2m | 74 (67 directed) | 100% |
-| 50 | 1.0524 | 4.21 | 48/50 | 235.0m | 124 (102 directed) | 100% |
+| 50 (pre-unstick, 180s) | 1.0524 | 4.21 | 48/50 | 235.0m | 124 (102 directed) | 100% |
+| 50 (post-unstick, 75s) | 0.9475 | 3.68 | 48/50 | 115.1m | 60 (36 directed) | 100% |
+| 100 (post-unstick, 150s) | 1.0197 (min 0.92) | 4.02 | 100/100 | 262.1m | 108 (61 directed) | 100% |
+
+100-bot stage detail: 30/30 clean samples over 150s after 25s warmup with no restarts. Command bridge
+`pending_unacked_end` was 7 of 100 bots. LLM circuit breaker kept traffic primarily on Spark vLLM (245
+ok responses, 0 failures, mean ok latency ~4.7s in window) while Mac pool was briefly circuit-opened
+during contention periods (`circuit_open_s` in `/status`).
 
 Findings from that run:
 - `maxPlayers = 10` on server while 10, 25, and 50 server bots were alive and Frost stayed connected 100%
   of samples: NULL-identity `PlayerBase` bots do not consume `maxPlayers` client slots on this build.
 - Batched bridge (one command read/s, one state write/2.5s, 50m shared spatial cache) kept `sim_rate`
-  flat at ~1.05 from 10 to 50 bots with zero server slow-motion.
+  flat at ~1.05 from 10 to 50 bots in the 180s runs and mean 1.02 at 100 bots (brief dips to ~0.92).
 - Dual LLM pools: Spark vLLM (`192.168.2.4:8320`) handled 179/182 calls with 0 hard failures (~3.1s mean
   ok latency at 50 bots). Mac pool (`192.168.2.9:8331`) saw ~20% timeouts under concurrent load (~8.1s
   avg ok latency), and per-request failover kept bot responses flowing. Added per-endpoint circuit
