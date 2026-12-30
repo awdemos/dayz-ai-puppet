@@ -221,3 +221,34 @@ def test_bot_supervisor_reads_batch_and_writes_commands(tmp_path):
     sup._pending["bot1"] = (5, _t.monotonic(), w)
     assert len(sup._pending) == 1
     sup.stop()
+
+
+def test_planner_circuit_breaker_skips_failing_endpoint(monkeypatch):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr("dayz_ai_puppet.live.planner.OpenAI", MagicMock(return_value=MagicMock()))
+    settings = _settings(planner_extra_base_urls="http://extra/v1", bots_llm_timeout_s=1.0)
+    p = LivePlanner(settings)
+    bad = MagicMock()
+    bad.chat.completions.create.side_effect = TimeoutError("timeout")
+    good = MagicMock()
+    ok_resp = MagicMock()
+    ok_resp.choices = [MagicMock()]
+    ok_resp.choices[0].message.content = "ok"
+    good.chat.completions.create.return_value = ok_resp
+    p.client = bad
+    p._extra_endpoints = [("http://extra/v1", good, "m")]
+    # Force both endpoints bad on first calls to trip primary circuit.
+    p._rr_idx = 0
+    p._call("s", "u1", 10)
+    assert p._fail_streak[p.settings.planner_base_url] >= 1
+    # Second call starting on primary should trip open after 2 failures and fail over.
+    p._rr_idx = 0
+    p._call("s", "u2", 10)
+    assert p._open_until.get(p.settings.planner_base_url, 0.0) > 0
+    # Now primary is circuit open: third call must NOT call primary at all.
+    p._rr_idx = 0
+    p.client.chat.completions.create.reset_mock()
+    p._call("s", "u3", 10)
+    assert not p.client.chat.completions.create.called
+    assert p.endpoint_stats["http://extra/v1"]["ok"] >= 2

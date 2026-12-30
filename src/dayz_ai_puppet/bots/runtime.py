@@ -466,12 +466,14 @@ class BotSupervisor:
         for url, s in self.planner.endpoint_stats.items():
             calls = max(1, int(s.get("calls", 0)))
             ok_n = max(1, int(s.get("ok", 0)))
+            rem_open = max(0.0, self.planner._open_until.get(url, 0.0) - time.monotonic())
             out[url] = {
                 "calls": int(s.get("calls", 0)),
                 "ok": int(s.get("ok", 0)),
                 "fail": int(s.get("fail", 0)),
                 "avg_ms": round(float(s.get("total_ms", 0.0)) / calls, 1),
                 "avg_ok_ms": round(float(s.get("ok_ms", 0.0)) / ok_n, 1) if s.get("ok", 0) else 0.0,
+                "circuit_open_s": round(rem_open, 1),
             }
         return out
 

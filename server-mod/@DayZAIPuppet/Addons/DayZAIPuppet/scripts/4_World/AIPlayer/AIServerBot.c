@@ -6,6 +6,8 @@ class AIServerBot : AIPlayerManager
     protected vector m_BotSpawnPos = Vector(0, 0, 0);
     protected float m_DeadAtMs = -1.0;
     protected float m_BotPrevHealth = 100.0;
+    protected vector m_SpawnMoveAnchor = Vector(0, 0, 0);
+    protected float m_AnchorTimeMs = 0.0;
 
     void InitBot(string botId, string botName, vector spawnPos)
     {
@@ -138,8 +140,22 @@ class AIServerBot : AIPlayerManager
         m_AIPlayer.GetStatWater().Set(650.0);
         m_AIPlayer.SetHealth("", "", 100.0);
         m_AIPlayer.SetHealth("", "Blood", 5000.0);
-        m_AIPlayer.SetPosition(pos);
-        m_LastCommandSeq = 0;
+        vector bestPos = pos;
+        for (int sk = 0; sk < 16; sk++)
+        {
+            float tryR = 4.0 + (sk / 4) * 5.0;
+            float tryB = sk * 22.5;
+            float tx = pos[0] + SinDeg(tryB) * tryR;
+            float tz = pos[2] + CosDeg(tryB) * tryR;
+            float tsy = GetGame().SurfaceY(tx, tz);
+            if (tsy > 1.5 && BoxClearAt(Vector(tx, tsy + 0.9, tz)))
+            {
+                bestPos = Vector(tx, tsy + 0.1, tz);
+                break;
+            }
+        }
+        m_AIPlayer.SetPosition(bestPos);
+        m_SpawnMoveAnchor = bestPos;
         m_MoveRemaining = 0.0;
         m_StrafeRemaining = 0.0;
         m_TargetBearing = -1.0;
@@ -149,6 +165,7 @@ class AIServerBot : AIPlayerManager
         m_LastResult = "spawned at starting position";
         m_BotPrevHealth = 100.0;
         m_DeadAtMs = -1.0;
+        m_AnchorTimeMs = 0.0;
     }
 
     void ApplyBatchCommand(AICommandsBatch batch, int idx)
@@ -451,6 +468,51 @@ class AIServerBot : AIPlayerManager
                 }
                 m_MoveRemaining = 0.0;
                 m_StrafeRemaining = 0.0;
+            }
+        }
+            CheckBotStuckEscape();
+    }
+
+    void CheckBotStuckEscape()
+    {
+        if (!m_AIPlayer)
+            return;
+        float nowMs = GetGame().GetTime();
+        vector curPos = m_AIPlayer.GetPosition();
+        if (m_AnchorTimeMs <= 0.0)
+        {
+            m_SpawnMoveAnchor = curPos;
+            m_AnchorTimeMs = nowMs;
+            return;
+        }
+        if (nowMs - m_AnchorTimeMs < 3500.0)
+            return;
+        float dx = curPos[0] - m_SpawnMoveAnchor[0];
+        float dz = curPos[2] - m_SpawnMoveAnchor[2];
+        float moved = Math.Sqrt(dx * dx + dz * dz);
+        m_SpawnMoveAnchor = curPos;
+        m_AnchorTimeMs = nowMs;
+        if (moved >= 0.5 || m_MoveRemaining < 0.2)
+            return;
+
+        for (int k = 0; k < 16; k++)
+        {
+            float r = 4.0;
+            if (k >= 8)
+                r = 10.0;
+            float b = (k - (k / 8) * 8) * 45.0 + 20.0;
+            float ux = curPos[0] + SinDeg(b) * r;
+            float uz = curPos[2] + CosDeg(b) * r;
+            float usy = GetGame().SurfaceY(ux, uz);
+            if (usy >= 1.2 && BoxClearAt(Vector(ux, usy + 0.9, uz)))
+            {
+                m_AIPlayer.SetPosition(Vector(ux, usy + 0.05, uz));
+                m_MoveRemaining = 6.0;
+                m_TargetBearing = b;
+                m_LastResult = "unstuck moved to nearby clear ground";
+                m_SpawnMoveAnchor = Vector(ux, usy + 0.05, uz);
+                Print("[DayZAIPuppet] Bot " + m_BotName + " unstuck to clear ground at " + Vector(ux, usy, uz).ToString());
+                return;
             }
         }
     }
