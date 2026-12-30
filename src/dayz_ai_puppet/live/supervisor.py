@@ -1,0 +1,406 @@
+"""Self-healing runtime: keeps server, client, survival brain, and voice loop running."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from dayz_ai_puppet.live.bridge import ServerBridge
+from dayz_ai_puppet.live.dialogue import DialogueManager
+from dayz_ai_puppet.live.planner import LivePlanner
+from dayz_ai_puppet.live.policy import SurvivalPolicy, WaypointDirector
+from dayz_ai_puppet.live.ptt import UInputDevice, WindowManager
+from dayz_ai_puppet.live.voice import VoiceSystem
+from dayz_ai_puppet.memory.experience import ExperienceMemory
+from dayz_ai_puppet.navigation.gps import GPSNavigator
+
+log = logging.getLogger(__name__)
+
+SERVER_DIR = Path("/var/home/a/dayz-server")
+PROFILE_DIR = SERVER_DIR / "profiles" / "DayZAIPuppet"
+
+
+def argv_has_exe(argv: list[str], exe_name: str) -> bool:
+    for tok in argv:
+        base = os.path.basename(tok.replace("\\", "/"))
+        if base == exe_name:
+            return True
+    return False
+
+
+def scan_pids_for_exe(exe_name: str, exclude_self: bool = True) -> list[int]:
+    self_pid = os.getpid()
+    out: list[int] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if exclude_self and pid == self_pid:
+            continue
+        try:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+            comm = Path(f"/proc/{pid}/comm").read_text().strip()
+            if comm in ("bash", "sh", "grep", "awk"):
+                continue
+            argv = [x.decode("utf-8", errors="replace") for x in raw.split(b"\0") if x]
+            if argv_has_exe(argv, exe_name):
+                out.append(pid)
+        except OSError:
+            continue
+    return out
+
+
+def scan_server_pids() -> list[int]:
+    out = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            comm = Path(f"/proc/{entry}/comm").read_text().strip()
+            raw = Path(f"/proc/{entry}/cmdline").read_bytes()
+            argv = [x.decode("utf-8", errors="replace") for x in raw.split(b"\0") if x]
+            if comm == "enfMain" and argv and argv[0].endswith("DayZServer"):
+                out.append(int(entry))
+        except OSError:
+            continue
+    return out
+
+
+class LiveRuntime:
+    def __init__(self, settings: Any, duration_s: float = 0.0) -> None:
+        self.settings = settings
+        self.duration_s = duration_s
+        self._running = True
+        self._stop_event = __import__("threading").Event()
+        cmd_file = settings.server_command_file or str(PROFILE_DIR / "command.json")
+        state_file = settings.server_state_file or str(PROFILE_DIR / "state.json")
+        self.bridge = ServerBridge(
+            cmd_file, state_file, max_state_age_s=settings.server_state_max_age_s
+        )
+        self.wm = WindowManager(":1")
+        self.input_dev: UInputDevice | None = None
+        self.navigator = GPSNavigator()
+        self.waypoints = WaypointDirector(self.navigator)
+        self.policy = SurvivalPolicy(settings.planner_min_interval_s)
+        self.planner = LivePlanner(settings)
+        self.memory = ExperienceMemory(path=str(PROFILE_DIR / "experience_memory.json"))
+        self.voice: VoiceSystem | None = None
+        self.dialogue: DialogueManager | None = None
+        self.status_path = Path(settings.live_status_file)
+        if not self.status_path.is_absolute():
+            self.status_path = Path("/var/home/a/code/dayz-ai-puppet") / self.status_path
+        self.audit_path = PROFILE_DIR / "live_runtime.jsonl"
+        self.last_llm_action: dict[str, Any] = {}
+        self.last_policy_reason = ""
+        self._placed_window = False
+        self._last_mic_route = 0.0
+        self._last_greet_ts = 0.0
+        self._last_dead_attempt = 0.0
+
+    def _audit(self, rec: dict[str, Any]) -> None:
+        try:
+            self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.audit_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def _write_status(self, gs: Any = None, mode: str = "") -> None:
+        try:
+            st: dict[str, Any] = {
+                "ts": round(time.time(), 3),
+                "mode": mode,
+                "running": self._running,
+                "voice_enabled": bool(self.settings.voice_enabled),
+                "last_policy_reason": self.last_policy_reason,
+                "last_llm_action": self.last_llm_action,
+            }
+            if gs is not None:
+                st.update(
+                    {
+                        "connected": gs.connected,
+                        "health": round(float(gs.health), 1),
+                        "energy": round(float(gs.energy), 1),
+                        "water": round(float(gs.water), 1),
+                        "position": [round(float(v), 1) for v in gs.position],
+                        "hands_item": gs.hands_item,
+                        "zombies_killed": gs.zombies_killed,
+                        "move_remaining": round(float(gs.move_remaining), 2),
+                        "last_action_result": gs.last_action_result,
+                    }
+                )
+            if self.voice is not None:
+                st["voice"] = {
+                    "ready": self.voice.ready.is_set(),
+                    "mic_routed": self.voice.mic_routed,
+                    "speaking": self.voice.is_speaking.is_set(),
+                    "speak_count": self.voice.speak_count,
+                    "stt_count": self.voice.stt_count,
+                    "last_spoken": self.voice.last_spoken,
+                    "last_heard": self.voice.last_heard,
+                    "errors": self.voice.error_log[-4:],
+                }
+            self.status_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.status_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(st, indent=2, ensure_ascii=False))
+            tmp.replace(self.status_path)
+        except Exception as exc:
+            log.debug("status write failed: %s", exc)
+
+    def ensure_server(self) -> None:
+        if scan_server_pids():
+            return
+        log.info("Starting local DayZServer")
+        logf = open("/tmp/dayz-server-supervisor.log", "ab")
+        subprocess.Popen(
+            [str(SERVER_DIR / "start-server.sh")],
+            cwd=str(SERVER_DIR),
+            stdout=logf,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        logf.close()
+        deadline = time.time() + 180
+        state_path = self.bridge.state_client.fallback_file
+        while time.time() < deadline and self._running:
+            if scan_server_pids() and Path(state_path).exists():
+                if time.time() - Path(state_path).stat().st_mtime < 15.0:
+                    return
+            self._stop_event.wait(3.0)
+
+    def ensure_client(self) -> bool:
+        gs = self.bridge.get_state()
+        if gs.connected and gs.health > 0:
+            if not self._placed_window:
+                self.wm.place_and_focus()
+                self._placed_window = True
+            return True
+
+        self._write_status(gs, mode="reconnecting_client")
+        game_pids = scan_pids_for_exe("DayZ_x64.exe")
+        launcher_pids = scan_pids_for_exe("DayZLauncher.exe")
+        be_pids = scan_pids_for_exe("DayZ_BE.exe")
+
+        if not game_pids:
+            for pid in be_pids:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except Exception:
+                    pass
+            if not launcher_pids:
+                logf = open("/tmp/dayz-client-supervisor.log", "ab")
+                subprocess.Popen(
+                    [str(SERVER_DIR / "start-client.sh")],
+                    cwd=str(SERVER_DIR),
+                    stdout=logf,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                logf.close()
+
+        started = time.time()
+        last_play_click = 0.0
+        while time.time() - started < 240.0 and self._running and not self._stop_event.is_set():
+            time.sleep(4.0)
+            gs = self.bridge.get_state()
+            if gs.connected and gs.health > 0:
+                self.wm.place_and_focus()
+                self._placed_window = True
+                log.info("Client connected and bound (pos=%s)", gs.position)
+                return True
+
+            now = time.monotonic()
+            live_game = scan_pids_for_exe("DayZ_x64.exe")
+            lw = self.wm.find_launcher_window()
+            if (
+                not live_game
+                and lw is not None
+                and now - last_play_click > 20.0
+                and time.time() - started > 15.0
+            ):
+                if self.input_dev is not None and self.input_dev.fd is not None:
+                    self.wm.focus_window_id(lw)
+                    time.sleep(0.3)
+                    x, y, w, h = self.wm.window_origin(lw)
+                    self.wm.click_root(self.input_dev, x + int(w * 0.11), y + int(h * 0.92))
+                    last_play_click = now
+                    self._audit({"ts": round(time.time(), 3), "event": "launcher_play_click"})
+        return False
+
+    def _handle_dead(self, gs: Any) -> None:
+        now = time.monotonic()
+        if now - self._last_dead_attempt < 15.0:
+            return
+        self._last_dead_attempt = now
+        wid = self.wm.find_dayz_window()
+        if wid is None:
+            return
+        self.wm.focus_window_id(wid)
+        if self.input_dev is not None:
+            # DayZ death screen Respawn is typically leftmost bottom button; press Enter as confirm
+            self.input_dev.key_down(28)
+            time.sleep(0.08)
+            self.input_dev.key_up(28)
+
+    def _on_speech_start(self) -> None:
+        try:
+            self.bridge.send("stop")
+        except Exception:
+            pass
+
+    def _on_speech(self, text: str) -> None:
+        log.info("Player voice heard: %s", text)
+        if self.dialogue is not None:
+            self.dialogue.enqueue_heard(text)
+
+    def run(self) -> None:
+        self.input_dev = UInputDevice(
+            [15, 28, 57, self.settings.voice_ptt_code], display=":1", warmup_s=3.0
+        )
+        self.input_dev.open()
+
+        if self.settings.voice_enabled:
+            self.voice = VoiceSystem(
+                self.settings,
+                on_speech=self._on_speech,
+                on_speech_start=self._on_speech_start,
+            )
+            # Share supervisor's persistent uinput device (avoids 2 keyboard devices)
+            self.voice.ptt = self.input_dev
+            self.voice.start_background(listen=True)
+            self.dialogue = DialogueManager(
+                self.planner,
+                self.voice,
+                self.bridge.get_state,
+                cooldown_s=self.settings.voice_cooldown_s,
+            )
+            self.dialogue.start()
+
+        started_wall = time.time()
+        try:
+            self.ensure_server()
+            self.ensure_client()
+            while self._running and not self._stop_event.is_set():
+                if self.duration_s > 0 and time.time() - started_wall >= self.duration_s:
+                    break
+                loop_t0 = time.monotonic()
+                gs = self.bridge.get_state()
+                if not gs.connected:
+                    self.ensure_client()
+                    continue
+
+                if gs.health <= 0:
+                    self._handle_dead(gs)
+                    self._write_status(gs, mode="dead_waiting_respawn")
+                    self._stop_event.wait(2.0)
+                    continue
+
+                self._last_mic_route_check(gs)
+                pos = gs.position
+                wname, wx, wz, wbearing, wdist = self.waypoints.target_for(pos)
+                wp = (wbearing, wdist, wname)
+
+                speaking = self.voice.is_speaking.is_set() if self.voice else False
+                dec = self.policy.step(gs, speaking=speaking, waypoint=wp)
+                self.last_policy_reason = dec.reason
+
+                if (
+                    dec.social_player
+                    and self.settings.voice_enabled
+                    and self.voice
+                    and self.voice.ready.is_set()
+                ):
+                    if (
+                        time.monotonic() - self._last_greet_ts > 90.0
+                        and time.time() - started_wall > 25.0
+                    ):
+                        self._last_greet_ts = time.monotonic()
+                        d = float(dec.social_player.get("distance", 10))
+                        note = (
+                            f"A survivor player is standing about {d:.0f} meters away from you. "
+                            "Greet them briefly over voice chat and say what you are up to."
+                        )
+                        if self.dialogue is not None:
+                            self.dialogue.enqueue_greeting(note)
+
+                if dec.action is not None:
+                    payload = self.bridge.apply_dict(dec.action)
+                    self._audit(
+                        {
+                            "ts": round(time.time(), 3),
+                            "source": "policy",
+                            "reason": dec.reason,
+                            "action": dec.action,
+                            "pos": [round(v, 1) for v in pos],
+                        }
+                    )
+                    self._write_status(gs, mode=f"action:{dec.action.get('action')}")
+                elif dec.ask_llm:
+                    self._write_status(gs, mode="llm_thinking")
+                    lessons = []
+                    if pos != (0.0, 0.0, 0.0):
+                        lessons = [
+                            lesson.summary
+                            for lesson in self.memory.get_relevant_lessons(pos, limit=3)
+                        ]
+                    extra = {
+                        "waypoint_name": wname,
+                        "waypoint_distance_m": round(wdist, 0),
+                        "waypoint_bearing_deg": round(wbearing, 0),
+                    }
+                    act = self.planner.decide(gs, extra=extra, lessons=lessons)
+                    if act.get("action") == "move" and "heading_bearing" not in (
+                        act.get("params") or {}
+                    ):
+                        act.setdefault("params", {})["heading_bearing"] = round(wbearing, 1)
+                    payload = self.bridge.apply_dict(act)
+                    self.last_llm_action = act
+                    self._audit(
+                        {
+                            "ts": round(time.time(), 3),
+                            "source": "llm",
+                            "action": act,
+                            "payload": payload,
+                            "pos": [round(v, 1) for v in pos],
+                        }
+                    )
+                    self._write_status(gs, mode=f"llm:{act.get('action')}")
+                else:
+                    self._write_status(gs, mode=dec.reason)
+
+                elapsed = time.monotonic() - loop_t0
+                sleep_s = max(0.3, self.settings.live_tick_s - elapsed)
+                self._stop_event.wait(sleep_s)
+        finally:
+            self.shutdown()
+
+    def _last_mic_route_check(self, gs: Any) -> None:
+        if not self.voice or not self.voice.ready.is_set() or self.voice.is_speaking.is_set():
+            return
+        if time.monotonic() - self._last_mic_route > 20.0:
+            self._last_mic_route = time.monotonic()
+            self.voice.route_dayz_mic()
+
+    def stop(self) -> None:
+        self._running = False
+        self._stop_event.set()
+
+    def shutdown(self) -> None:
+        self._running = False
+        try:
+            self.bridge.send("stop")
+        except Exception:
+            pass
+        if self.dialogue is not None:
+            self.dialogue.stop()
+        if self.voice is not None:
+            self.voice.close()
+        if self.input_dev is not None:
+            self.input_dev.close()
+        self.bridge.close()

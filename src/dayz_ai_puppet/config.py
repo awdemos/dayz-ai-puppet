@@ -65,6 +65,20 @@ class Settings(BaseSettings):
     curriculum_file: str = ""
     curriculum_stop_on_complete: bool = True
     server_state_max_age_s: float = 15.0
+    live_tick_s: float = 1.5
+    planner_min_interval_s: float = 5.0
+    voice_enabled: bool = True
+    voice_ptt_code: int = 24
+    voice_sink_name: str = "dayz_ai_voice_sink"
+    voice_source_name: str = "dayz_ai_voice_src"
+    voice_tts_python: str = "/var/home/a/.tmp/opencode/piper-venv/bin/python"
+    voice_tts_model: str = (
+        "/var/home/a/.cache/meridian-tts-voices/en_US-norman-medium.onnx"
+    )
+    voice_stt_python: str = "/usr/bin/python3"
+    voice_whisper_model: str = "tiny"
+    voice_cooldown_s: float = 5.0
+    live_status_file: str = "data/live_status.json"
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"

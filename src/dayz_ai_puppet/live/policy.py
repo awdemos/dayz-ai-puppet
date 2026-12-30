@@ -1,0 +1,282 @@
+"""Deterministic survival policy and waypoint director for continuous live play."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Any
+
+from dayz_ai_puppet.navigation.gps import GPSNavigator, Landmark
+
+COMPASS_BEARINGS = {
+    "N": 0.0,
+    "NE": 45.0,
+    "E": 90.0,
+    "SE": 135.0,
+    "S": 180.0,
+    "SW": 225.0,
+    "W": 270.0,
+    "NW": 315.0,
+}
+
+FOOD_CLASSES = {
+    "Pear",
+    "Apple",
+    "Banana",
+    "Orange",
+    "Tomato",
+    "Potato",
+    "BellPepper",
+    "BakedBeansCan",
+    "PeachesCan",
+    "SpaghettiCan",
+    "Lunchmeat",
+    "SardinesCan",
+    "TunaCan",
+    "CannedPork",
+    "Crackers",
+    "ChocolateBar",
+    "Rice",
+    "Achar",
+    "Pajka",
+    "CannedBakedBeans",
+}
+DRINK_CLASSES = {
+    "SodaCan_Cola",
+    "SodaCan_Pipsi",
+    "SodaCan_Spite",
+    "SodaCan_Kvass",
+    "WaterBottle",
+    "Canteen",
+    "BottleVodka",
+    "WaterBottleSmall",
+}
+MED_CLASSES = {
+    "BandageDressing",
+    "Bandage",
+    "FirstAidKit",
+    "EmergencyDressing",
+    "Painkillers",
+    "Rag",
+}
+FOOD_DRINK_CLASSES = FOOD_CLASSES | DRINK_CLASSES
+
+
+@dataclass(frozen=True)
+class GroundItem:
+    name: str
+    distance_m: float
+    bearing_deg: float
+
+
+def parse_ground_item(text: str) -> GroundItem | None:
+    m = re.match(r"^(.+?)\s*\((\d+(?:\.\d+)?)m\s+([A-Z]{1,2})\)$", str(text).strip())
+    if not m:
+        return None
+    b = COMPASS_BEARINGS.get(m.group(3))
+    if b is None:
+        return None
+    return GroundItem(m.group(1).strip(), float(m.group(2)), b)
+
+
+def parse_ground_items(raw: list[str]) -> list[GroundItem]:
+    out = []
+    for s in raw or []:
+        gi = parse_ground_item(s)
+        if gi is not None:
+            out.append(gi)
+    return out
+
+
+@dataclass
+class PolicyDecision:
+    action: dict[str, Any] | None = None
+    ask_llm: bool = False
+    reason: str = ""
+    social_player: dict[str, Any] | None = None
+
+
+class WaypointDirector:
+    def __init__(self, navigator: GPSNavigator | None = None) -> None:
+        self.navigator = navigator or GPSNavigator()
+        self._recent_names: deque[str] = deque(maxlen=10)
+        self._current: Landmark | None = None
+
+    def target_for(self, pos: tuple[float, float, float]) -> tuple[str, float, float, float, float]:
+        if self._current is not None:
+            d = self.navigator.distance(pos, (self._current.x, 0.0, self._current.z))
+            if d > 70.0:
+                b = self.navigator.bearing(pos, (self._current.x, 0.0, self._current.z))
+                return (self._current.name, self._current.x, self._current.z, b, d)
+
+        candidates = []
+        for lm in self.navigator.landmarks:
+            if lm.category not in ("city", "industrial", "coastal", "military", "medical"):
+                continue
+            d = self.navigator.distance(pos, (lm.x, 0.0, lm.z))
+            if 120.0 <= d <= 3200.0 and lm.name not in self._recent_names:
+                candidates.append((d, lm))
+        candidates.sort(key=lambda t: t[0])
+        chosen = candidates[0][1] if candidates else self._current
+        if chosen is None:
+            chosen = self.navigator.landmarks[0]
+        self._current = chosen
+        self._recent_names.append(chosen.name)
+        d = self.navigator.distance(pos, (chosen.x, 0.0, chosen.z))
+        b = self.navigator.bearing(pos, (chosen.x, 0.0, chosen.z))
+        return (chosen.name, chosen.x, chosen.z, b, d)
+
+
+class SurvivalPolicy:
+    """Priority arbiter. LLM consulted only on non-reflex strategic ticks."""
+
+    def __init__(self, planner_min_interval_s: float = 7.0) -> None:
+        self.planner_min_interval_s = planner_min_interval_s
+        self._cooldowns: dict[str, float] = {}
+        self._last_llm_time = 0.0
+        self._speech_stop_sent = False
+
+    def _due(self, name: str, interval_s: float) -> bool:
+        now = time.monotonic()
+        if now - self._cooldowns.get(name, -1e9) < interval_s:
+            return False
+        self._cooldowns[name] = now
+        return True
+
+    def step(
+        self,
+        gs: Any,
+        speaking: bool = False,
+        waypoint: tuple[float, float, str] | None = None,
+    ) -> PolicyDecision:
+        if not getattr(gs, "connected", False) or gs.health <= 0:
+            return PolicyDecision(reason="disconnected_or_dead")
+
+        social = None
+        players = [
+            e
+            for e in (gs.nearby_entities or [])
+            if str(e.get("type", "")).lower() == "player" and float(e.get("distance", 999)) <= 35.0
+        ]
+        if players:
+            nearest_p = min(players, key=lambda e: float(e.get("distance", 999)))
+            social = nearest_p
+
+        inv = set(gs.inventory or [])
+        hands = (gs.hands_item or "").lower()
+
+        if speaking:
+            close_z = [
+                e
+                for e in (gs.nearby_entities or [])
+                if str(e.get("type", "")).lower() == "zombie"
+                and float(e.get("distance", 999)) <= 3.0
+            ]
+            if close_z and self._due("speak_defend", 4.0):
+                return PolicyDecision(
+                    action={"action": "attack", "params": {}}, reason="speak_defend"
+                )
+            if not self._speech_stop_sent and self._due("speech_hold_stop", 8.0):
+                self._speech_stop_sent = True
+                return PolicyDecision(action={"action": "stop", "params": {}}, reason="speech_hold")
+            return PolicyDecision(reason="speaking_hold", social_player=social)
+        self._speech_stop_sent = False
+
+        if (gs.bleeding or gs.health < 55.0) and (inv & MED_CLASSES) and self._due("heal", 12.0):
+            return PolicyDecision(action={"action": "heal", "params": {}}, reason="heal")
+        if gs.water < 300.0 and (inv & DRINK_CLASSES) and self._due("drink", 15.0):
+            return PolicyDecision(action={"action": "drink", "params": {}}, reason="drink")
+        if gs.energy < 300.0 and (inv & FOOD_CLASSES) and self._due("eat", 15.0):
+            return PolicyDecision(action={"action": "eat", "params": {}}, reason="eat")
+
+        close_zombies = [
+            e
+            for e in (gs.nearby_entities or [])
+            if str(e.get("type", "")).lower() == "zombie" and float(e.get("distance", 999)) <= 5.0
+        ]
+        if close_zombies and self._due("defend", 4.0):
+            if not hands or hands in {c.lower() for c in FOOD_DRINK_CLASSES}:
+                return PolicyDecision(
+                    action={"action": "equip", "params": {}}, reason="equip_threat"
+                )
+            return PolicyDecision(action={"action": "attack", "params": {}}, reason="defend_zombie")
+
+        if gs.tracked_zombies_alive > 0:
+            if gs.move_remaining > 2.0 and self._due("track_wait", 1.0):
+                return PolicyDecision(reason="tracking_move")
+            if self._due("tracked_attack", 5.0):
+                return PolicyDecision(
+                    action={"action": "attack", "params": {}}, reason="tracked_attack"
+                )
+            return PolicyDecision(reason="tracked_pursuit")
+
+        items = parse_ground_items(gs.nearby_items)
+        keep_tokens = (
+            "knife",
+            "axe",
+            "machete",
+            "crowbar",
+            "bandage",
+            "soda",
+            "water",
+            "pear",
+            "apple",
+            "can",
+            "ammo",
+            "med",
+            "painkill",
+            "crow",
+            "shovel",
+            "wrench",
+            "crowbar",
+            "pajka",
+            "achar",
+        )
+
+        def useful(gi: GroundItem) -> bool:
+            ln = gi.name.lower()
+            if gi.name in inv and not any(t in ln for t in keep_tokens[:10]):
+                return False
+            return True
+
+        near_loot = [gi for gi in items if useful(gi) and gi.distance_m <= 14.0]
+        if near_loot and self._due("loot", 4.0):
+            target = min(near_loot, key=lambda g: g.distance_m)
+            return PolicyDecision(
+                action={"action": "loot", "params": {"item": target.name}},
+                reason=f"loot_{target.name}",
+            )
+
+        if time.monotonic() - self._last_llm_time >= self.planner_min_interval_s:
+            self._last_llm_time = time.monotonic()
+            return PolicyDecision(ask_llm=True, reason="planner_due", social_player=social)
+
+        if gs.move_remaining < 2.0 and self._due("loot_step", 4.5):
+            mid_loot = [gi for gi in items if useful(gi) and 14.0 < gi.distance_m <= 38.0]
+            if mid_loot:
+                target = min(mid_loot, key=lambda g: g.distance_m)
+                dist = max(5.0, target.distance_m - 8.0)
+                return PolicyDecision(
+                    action={
+                        "action": "move",
+                        "params": {
+                            "forward": 1.0,
+                            "duration": round(dist / 5.0, 2),
+                            "heading_bearing": target.bearing_deg,
+                        },
+                    },
+                    reason=f"move_to_loot_{target.name}",
+                )
+        if waypoint is not None and gs.move_remaining < 2.0 and self._due("travel", 4.0):
+            b, _wdist, wname = waypoint
+            return PolicyDecision(
+                action={
+                    "action": "move",
+                    "params": {"forward": 0.8, "duration": 4.0, "heading_bearing": round(b, 1)},
+                },
+                reason=f"travel_{wname}",
+                social_player=social,
+            )
+        return PolicyDecision(reason="moving_segment", social_player=social)
