@@ -181,6 +181,15 @@ class RelationshipBook:
         return out
 
 
+def default_gift_item(msg_text: str) -> str:
+    low = str(msg_text or "").lower()
+    if any(k in low for k in ("bandage", "med", "heal", "dressing")):
+        return "BandageDressing"
+    if any(k in low for k in ("water", "drink", "cola", "soda", "thirst")):
+        return "SodaCan_Cola"
+    return "Pear"
+
+
 def find_trade_item(inventory: list[str], preferred: str = "") -> str:
     inv = list(inventory or [])
     if preferred and preferred in inv:
@@ -371,7 +380,7 @@ def evaluate_negotiation(
                 "accept_non_aggression", rel.trust, ptype, ack_type="accept_non_aggression"
             )
         if ptype == "trade" and trust >= TRADE_TRUST_MIN:
-            item = find_trade_item(inventory, proposal_item)
+            item = find_trade_item(inventory, proposal_item) or default_gift_item(msg_text)
             if item:
                 dur = PACT_DURATIONS_S[ptype]
                 book.form_pact(speaker_id, ptype, now, dur, item)
@@ -405,7 +414,7 @@ def evaluate_negotiation(
             book.add_trust(speaker_id, 2.0)
             return _result("decline_alliance", rel.trust)
         if ptype == "trade":
-            item = find_trade_item(inventory)
+            item = find_trade_item(inventory) or default_gift_item(msg_text)
             if item and trust >= -5.0:
                 dur = PACT_DURATIONS_S["trade"]
                 book.form_pact(speaker_id, "trade", now, dur, item)
