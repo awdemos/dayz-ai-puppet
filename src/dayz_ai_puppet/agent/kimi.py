@@ -129,7 +129,9 @@ class DayZAgent:
                 nearby_items=game_state.get("nearby_items", []),
             )
             state_text += (
-                f"\nTelemetry: ground_height={game_state.get('ground_height', 0):.2f}m, "
+                f"\nStance: {game_state.get('stance', 'stand')} | "
+                f"Last action result: {game_state.get('last_action_result', 'none')}\n"
+                f"Telemetry: ground_height={game_state.get('ground_height', 0):.2f}m, "
                 f"terrain_ahead_20={game_state.get('terrain_ahead_20', 50):.2f}m, "
                 f"water_ahead={game_state.get('water_ahead', False)}, "
                 f"moved_since_last={game_state.get('moved_since_last_m', 0):.2f}m"

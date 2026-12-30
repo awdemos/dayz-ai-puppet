@@ -18,7 +18,7 @@ class AIStateExporter
         JsonFileLoader<AIStateData>.JsonSaveFile("$profile:DayZAIPuppet/state.json", state);
     }
 
-    static void ExportState(PlayerBase player, bool connected)
+    static void ExportState(PlayerBase player, bool connected, string stance = "stand", string lastResult = "")
     {
         if (!player)
         {
@@ -28,6 +28,8 @@ class AIStateExporter
 
         AIStateData state = new AIStateData();
         state.connected = connected;
+        state.stance = stance;
+        state.last_action_result = lastResult;
         state.health = player.GetHealth("", "");
         state.blood = player.GetHealth("", "Blood");
         state.energy = player.GetStatEnergy().Get();
@@ -201,4 +203,6 @@ class AIStateData
     float temperature = 36.6;
     float ground_height = 0.0;
     float terrain_ahead_20 = 50.0;
+    string stance = "stand";
+    string last_action_result = "";
 }

@@ -6,6 +6,7 @@ class TestActionType:
         expected = {
             "move", "look", "interact", "inventory", "shoot",
             "crouch", "prone", "run", "stop", "heal", "loot", "eat", "drink",
+            "stance", "equip", "drop", "attack",
         }
         actual = {t.value for t in ActionType}
         assert actual == expected

@@ -244,7 +244,12 @@ class DayZAILoop:
         return 40.0, err
 
     def _send_server_command(
-        self, action_name: str, distance: float = 0.0, right: float = 0.0, yaw_delta: float = 0.0
+        self,
+        action_name: str,
+        distance: float = 0.0,
+        right: float = 0.0,
+        yaw_delta: float = 0.0,
+        param: str = "",
     ) -> None:
         self._cmd_seq = (self._cmd_seq % 2000000000) + 1
         payload = {
@@ -253,6 +258,7 @@ class DayZAILoop:
             "distance": round(float(distance), 3),
             "right": round(float(right), 3),
             "yaw_delta": round(float(yaw_delta), 3),
+            "param": param,
         }
         path = Path(self.settings.server_command_file)
         tmp = path.with_suffix(path.suffix + ".tmp")
@@ -270,15 +276,39 @@ class DayZAILoop:
             ActionType.RUN,
             ActionType.LOOT,
             ActionType.INTERACT,
+            ActionType.EQUIP,
+            ActionType.INVENTORY,
+            ActionType.DROP,
+            ActionType.STANCE,
+            ActionType.CROUCH,
+            ActionType.PRONE,
+            ActionType.SHOOT,
+            ActionType.ATTACK,
             ActionType.EAT,
             ActionType.DRINK,
             ActionType.HEAL,
         ):
             if atype == ActionType.STOP:
                 self._send_server_command("stop")
-                self.input_ctrl.emergency_stop()
             elif atype in (ActionType.LOOT, ActionType.INTERACT):
-                self._send_server_command("loot")
+                self._send_server_command("loot", param=str(p.get("item", "")))
+            elif atype in (ActionType.EQUIP, ActionType.INVENTORY):
+                self._send_server_command("equip", param=str(p.get("item", "")))
+            elif atype == ActionType.DROP:
+                self._send_server_command("drop", param=str(p.get("item", "")))
+            elif atype == ActionType.CROUCH:
+                self._send_server_command("stance", param="crouch")
+            elif atype == ActionType.PRONE:
+                self._send_server_command("stance", param="prone")
+            elif atype == ActionType.STANCE:
+                sname = str(p.get("stance", p.get("value", "stand"))).lower()
+                if sname not in ("stand", "crouch", "prone"):
+                    sname = "stand"
+                self._send_server_command("stance", param=sname)
+            elif atype == ActionType.SHOOT:
+                self._send_server_command("shoot")
+            elif atype == ActionType.ATTACK:
+                self._send_server_command("attack")
             elif atype == ActionType.EAT:
                 self._send_server_command("eat")
             elif atype == ActionType.DRINK:
