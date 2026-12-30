@@ -220,37 +220,22 @@ class AIPlayerManager
 
     bool IsMeleeType(string t)
     {
-        return (
-            t == "KitchenKnife" || t == "HuntingKnife" || t == "CombatKnife" || t == "Machete"
-            || t == "FirefighterAxe" || t == "Crowbar" || t == "Bat_Base" || t == "NailedBaseballBat"
-            || t == "LugWrench" || t == "Shovel" || t == "Pickaxe" || t == "SledgeHammer"
-        );
+        return  t == "KitchenKnife" || t == "HuntingKnife" || t == "CombatKnife" || t == "Machete" || t == "FirefighterAxe" || t == "Crowbar" || t == "Bat_Base" || t == "NailedBaseballBat" || t == "LugWrench" || t == "Shovel" || t == "Pickaxe" || t == "SledgeHammer");
     }
 
     bool IsFoodType(string t)
     {
-        return (
-            t == "Pear" || t == "Apple" || t == "Banana" || t == "Orange" || t == "Tomato"
-            || t == "Potato" || t == "BellPepper" || t == "PleurotusMushroom" || t == "BakedBeansCan"
-            || t == "PeachesCan" || t == "SpaghettiCan" || t == "Lunchmeat" || t == "SardinesCan"
-            || t == "TunaCan" || t == "CannedPork" || t == "Crackers" || t == "ChocolateBar" || t == "Rice"
-        );
+        return  t == "Pear" || t == "Apple" || t == "Banana" || t == "Orange" || t == "Tomato" || t == "Potato" || t == "BellPepper" || t == "PleurotusMushroom" || t == "BakedBeansCan" || t == "PeachesCan" || t == "SpaghettiCan" || t == "Lunchmeat" || t == "SardinesCan" || t == "TunaCan" || t == "CannedPork" || t == "Crackers" || t == "ChocolateBar" || t == "Rice");
     }
 
     bool IsDrinkType(string t)
     {
-        return (
-            t == "SodaCan_Cola" || t == "SodaCan_Pipsi" || t == "SodaCan_Spite" || t == "SodaCan_Kvass"
-            || t == "WaterBottle" || t == "Canteen" || t == "BottleVodka"
-        );
+        return  t == "SodaCan_Cola" || t == "SodaCan_Pipsi" || t == "SodaCan_Spite" || t == "SodaCan_Kvass" || t == "WaterBottle" || t == "Canteen" || t == "BottleVodka");
     }
 
     bool IsMedType(string t)
     {
-        return (
-            t == "BandageDressing" || t == "Bandage" || t == "FirstAidKit"
-            || t == "EmergencyDressing" || t == "Painkillers"
-        );
+        return  t == "BandageDressing" || t == "Bandage" || t == "FirstAidKit" || t == "EmergencyDressing" || t == "Painkillers");
     }
 
     EntityAI FindInvItem(PlayerBase player, string wanted, int kind)
