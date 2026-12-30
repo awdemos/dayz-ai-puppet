@@ -37,6 +37,9 @@ class DialogueManager:
     def enqueue_greeting(self, note: str) -> None:
         self._put(("greet", note, time.monotonic()))
 
+    def enqueue_say(self, text: str) -> None:
+        self._put(("say", text, time.monotonic()))
+
     def _put(self, item: tuple) -> None:
         try:
             self._q.put_nowait(item)
@@ -63,7 +66,9 @@ class DialogueManager:
                 time.sleep(min(wait_cool, 4.0))
             try:
                 gs = self.gs_getter()
-                if kind == "heard":
+                if kind == "say":
+                    reply = text
+                elif kind == "heard":
                     reply = self.planner.reply_speech(text, gs)
                 else:
                     reply = self.planner.reply_speech(None, gs, context_note=text)
