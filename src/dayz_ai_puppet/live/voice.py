@@ -18,7 +18,14 @@ from typing import Any
 
 from dayz_ai_puppet.live.ptt import UInputDevice, WindowManager
 
-POLL_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}
+def _poll_env() -> dict[str, str]:
+    import os
+    env = dict(os.environ)
+    env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    return env
+
+
+POLL_ENV = _poll_env()
 
 
 def _pactl(*args: str) -> str:
@@ -241,6 +248,12 @@ class VoiceSystem:
                     self.module_ids.append(tok)
                     break
         _pactl("set-source-volume", src_name, "100%")
+        sinks_after = parse_short_id_name(_pactl("list", "short", "sinks"))
+        sources_after = parse_short_id_name(_pactl("list", "short", "sources"))
+        if not any(n == sink_name for n in sinks_after.values()):
+            raise RuntimeError("virtual voice sink missing after load-module")
+        if not any(n == src_name for n in sources_after.values()):
+            raise RuntimeError("virtual voice source missing after remap load-module")
 
     def route_dayz_mic(self) -> bool:
         blocks = _pactl("list", "source-outputs")
