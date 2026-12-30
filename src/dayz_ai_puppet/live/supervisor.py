@@ -227,6 +227,8 @@ class LiveRuntime:
                     "--user",
                     f"--unit={unit}",
                     "--collect",
+                    f"--setenv=DISPLAY={self.wm.display}",
+                    "--setenv=WAYLAND_DISPLAY=",
                     str(SERVER_DIR / "start-client.sh"),
                 ],
                 cwd=str(SERVER_DIR),
