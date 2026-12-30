@@ -26,6 +26,7 @@ ALLOWED_LLM_ACTIONS = {
     "eat",
     "drink",
     "heal",
+    "drone",
 }
 
 PLANNER_PROMPT = (
@@ -42,6 +43,9 @@ PLANNER_PROMPT = (
     '- drop: {"item":"ClassName"}\n'
     "- attack: {} (melee; server pursues nearby zombies)\n"
     "- eat: {}, drink: {}, heal: {} (needs food, drink, or bandage/med in inventory)\n"
+    '- drone: {"op":"claim|move|goto|hover|follow|camera|mortar|payload|land|despawn",...} '
+    "(claim takes control of a parked drone near you; goto uses heading_bearing and distance; "
+    "move uses forward (-1..1) and duration; camera uses mode day/night/thermal)\n"
     "Rules:\n"
     "- Do not repeat the exact same failed action from Last action result; if it failed or "
     "said no zombie, change strategy (move toward ground loot, loot, equip, or attack).\n"
@@ -94,9 +98,7 @@ class LivePlanner:
             urls = list(extra_base_urls)
         elif getattr(settings, "planner_extra_base_urls", ""):
             urls = [
-                u.strip()
-                for u in str(settings.planner_extra_base_urls).split(",")
-                if u.strip()
+                u.strip() for u in str(settings.planner_extra_base_urls).split(",") if u.strip()
             ]
         primary_url = settings.planner_base_url.rstrip("/")
         for u in urls:
@@ -125,6 +127,10 @@ class LivePlanner:
             "total_ms": 0.0,
         }
         self.decide_prompt = PLANNER_PROMPT
+        self.goal_file = str(
+            getattr(settings, "agent_goal_file", "")
+            or "/var/home/a/dayz-server/profiles/DayZAIPuppet/agent_goal.json"
+        )
         self.voice_prompt = VOICE_PROMPT
         if persona != "Frost" or persona_style:
             style_line = f" Personality and style: {persona_style}\n" if persona_style else "\n"
@@ -221,9 +227,7 @@ class LivePlanner:
                 "hands": gs.hands_item,
                 "inv": gs.inventory[:10],
                 "items": (gs.nearby_items or [])[:6],
-                "threats": (
-                    getattr(gs, "nearby_targets", None) or gs.nearby_entities or []
-                )[:5],
+                "threats": (getattr(gs, "nearby_targets", None) or gs.nearby_entities or [])[:5],
                 "last": gs.last_action_result[-90:],
                 "move_m": round(gs.move_remaining, 1),
                 "kills": gs.zombies_killed,
@@ -243,9 +247,9 @@ class LivePlanner:
             "hands_item": gs.hands_item,
             "inventory": gs.inventory[:20],
             "nearby_items": (gs.nearby_items or [])[:10],
-            "nearby_entities": (
-                getattr(gs, "nearby_targets", None) or gs.nearby_entities or []
-            )[:8],
+            "nearby_entities": (getattr(gs, "nearby_targets", None) or gs.nearby_entities or [])[
+                :8
+            ],
             "last_action_result": gs.last_action_result,
             "move_remaining_m": round(gs.move_remaining, 1),
             "zombies_killed": gs.zombies_killed,
@@ -259,13 +263,45 @@ class LivePlanner:
             d.update(extra)
         return d
 
+    def _mission_context(self) -> dict[str, str]:
+        path = self.goal_file
+        if not path:
+            return {}
+        try:
+            from pathlib import Path
+
+            f = Path(path)
+            if not f.exists():
+                return {}
+            raw = f.read_text(encoding="utf-8").strip()
+            if not raw:
+                return {}
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                return {"goal": raw[:400], "prompt": ""}
+            if isinstance(data, dict):
+                return {
+                    "goal": str(data.get("goal", ""))[:400],
+                    "prompt": str(data.get("prompt", ""))[:700],
+                }
+        except OSError:
+            pass
+        return {}
+
     def decide(
         self,
         gs: GameState,
         extra: dict[str, Any] | None = None,
         lessons: list[str] | None = None,
     ) -> dict[str, Any]:
-        user_obj = {"state": self.state_summary(gs, extra), "lessons": (lessons or [])[-3:]}
+        user_obj: dict[str, Any] = {
+            "state": self.state_summary(gs, extra),
+            "lessons": (lessons or [])[-3:],
+        }
+        mission = self._mission_context()
+        if mission:
+            user_obj["mission"] = mission
         for _ in range(2):
             try:
                 text = self._call(self.decide_prompt, json.dumps(user_obj, ensure_ascii=False), 260)

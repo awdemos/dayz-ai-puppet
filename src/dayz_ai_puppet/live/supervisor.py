@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
+import math
 import os
 import signal
 import subprocess
@@ -128,9 +129,7 @@ def cleanup_stale_dayz_client_processes() -> None:
             joined = " ".join(argv)
             env_raw = Path(f"/proc/{pid}/environ").read_bytes().decode("utf-8", errors="replace")
             in_prefix = prefix_token in env_raw or prefix_token in joined
-            if comm in wine_names or (bases & wine_names) or (
-                "wineserver" in comm and in_prefix
-            ):
+            if comm in wine_names or (bases & wine_names) or ("wineserver" in comm and in_prefix):
                 if in_prefix or (bases & {"DayZ_BE.exe", "DayZLauncher.exe", "DayZ_x64.exe"}):
                     try:
                         os.kill(pid, signal.SIGKILL)
@@ -357,9 +356,7 @@ class LiveRuntime:
                 wid = self.wm.find_dayz_window()
                 if wid is not None and self._client_is_frozen(wid, time.monotonic()):
                     log.warning("Frozen DayZ client frame detected; restarting client cleanly")
-                    self._audit(
-                        {"ts": round(time.time(), 3), "event": "client_frozen_restart"}
-                    )
+                    self._audit({"ts": round(time.time(), 3), "event": "client_frozen_restart"})
                     cleanup_stale_dayz_client_processes()
                     self._freeze_sig = None
                     live_game_first_seen = 0.0
@@ -469,11 +466,7 @@ class LiveRuntime:
     def _grab_window_image(self, wid: int, name: str) -> Any:
         from PIL import Image
 
-        shot = (
-            self.voice.work_dir / name
-            if self.voice
-            else Path(f"/tmp/{name}")
-        )
+        shot = self.voice.work_dir / name if self.voice else Path(f"/tmp/{name}")
         r = subprocess.run(
             ["/usr/bin/import", "-display", self.wm.display, "-window", str(wid), str(shot)],
             capture_output=True,
@@ -652,6 +645,7 @@ class LiveRuntime:
                         "waypoint_name": wname,
                         "waypoint_distance_m": round(wdist, 0),
                         "waypoint_bearing_deg": round(wbearing, 0),
+                        "drone": self._drone_planner_context(pos),
                     }
                     self._llm_future = self._planner_exec.submit(
                         self.planner.decide, gs, extra=extra, lessons=lessons
@@ -683,11 +677,18 @@ class LiveRuntime:
                         is_move = act.get("action") == "move"
                         if is_move and "heading_bearing" not in (act.get("params") or {}):
                             act.setdefault("params", {})["heading_bearing"] = round(wbearing, 1)
-                        stale_move = (
-                            is_move or act.get("action") == "loot"
-                        ) and (dec.action is not None or speaking)
+                        stale_move = (is_move or act.get("action") == "loot") and (
+                            dec.action is not None or speaking
+                        )
                         self.last_llm_action = act
                         if not stale_move:
+                            if act.get("action") == "drone":
+                                dp = dict(act.get("params") or {})
+                                dp["_x"] = pos[0]
+                                dp["_z"] = pos[2]
+                                dp["_dx"] = gs.direction[0]
+                                dp["_dz"] = gs.direction[2]
+                                act = {"action": "drone", "params": dp}
                             self.bridge.apply_dict(act)
                             self._audit(
                                 {
@@ -714,6 +715,66 @@ class LiveRuntime:
                 self._stop_event.wait(sleep_s)
         finally:
             self.shutdown()
+
+    def _drone_planner_context(self, pos: tuple[float, float, float]) -> dict[str, Any]:
+        raw = self.bridge.drone_state_snapshot()
+        ids = raw.get("ids") or []
+        if not ids:
+            return {}
+        count = min(len(ids), int(raw.get("count", len(ids))))
+        pilot_names = raw.get("pilots") or []
+        classes = raw.get("classes") or []
+        modes = raw.get("modes") or []
+        xs = raw.get("x") or []
+        ys = raw.get("y") or []
+        zs = raw.get("z") or []
+        agls = raw.get("altAgl") or []
+        bats = raw.get("battery") or []
+        morts = raw.get("mortars") or []
+        mmax = raw.get("mortarMax") or []
+        cams = raw.get("camModes") or []
+        results = raw.get("lastResult") or []
+
+        def cell(arr: list[Any], i: int, default: Any) -> Any:
+            return arr[i] if i < len(arr) else default
+
+        parked: list[dict[str, Any]] = []
+        mine: list[dict[str, Any]] = []
+        for i in range(count):
+            px = float(cell(xs, i, 0.0))
+            pz = float(cell(zs, i, 0.0))
+            dist = math.hypot(px - pos[0], pz - pos[2])
+            owner = str(cell(pilot_names, i, ""))
+            if not owner and dist < 120.0:
+                parked.append(
+                    {
+                        "id": str(ids[i]),
+                        "tier": str(cell(classes, i, "recon")),
+                        "dist_m": round(dist, 1),
+                        "pos": [round(px, 1), round(pz, 1)],
+                    }
+                )
+            elif owner == self.bridge.drone_owner:
+                mine.append(
+                    {
+                        "id": str(ids[i]),
+                        "tier": str(cell(classes, i, "recon")),
+                        "mode": str(cell(modes, i, "")),
+                        "pos": [round(px, 1), round(float(cell(ys, i, 0.0)), 1), round(pz, 1)],
+                        "agl": round(float(cell(agls, i, 0.0)), 1),
+                        "mortars": f"{cell(morts, i, 0)}/{cell(mmax, i, 0)}",
+                        "cam": str(cell(cams, i, "day")),
+                        "batt": round(float(cell(bats, i, 0.0)), 1),
+                        "result": str(cell(results, i, ""))[:110],
+                    }
+                )
+        return {
+            "owner_tag": self.bridge.drone_owner,
+            "parked_nearby": parked[:4],
+            "mine": mine[:3],
+            "last_cmd_seq": int(raw.get("bridgeSeq", 0)),
+            "last_bridge_result": str(raw.get("lastBridgeResult", ""))[:120],
+        }
 
     def _last_mic_route_check(self, gs: Any) -> None:
         if not self.voice or not self.voice.ready.is_set() or self.voice.is_speaking.is_set():
