@@ -116,7 +116,7 @@ class WindowManager:
     def find_launcher_window(self) -> int | None:
         return self.find_named_window("DayZ Launcher")
 
-    def place_and_focus(self, x: int = 60, y: int = 30, w: int = 1600, h: int = 900) -> bool:
+    def place_and_focus(self, x: int = 20, y: int = 20, w: int = 1600, h: int = 900) -> bool:
         wid = self.find_dayz_window()
         if wid is None:
             return False
@@ -141,6 +141,15 @@ class WindowManager:
         out = self._run("getwindowgeometry", "--shell", str(wid))
         vals = dict(x.split("=", 1) for x in out.splitlines() if "=" in x)
         return int(vals.get("WIDTH", 800)), int(vals.get("HEIGHT", 600))
+
+    def key_down_key(self, key: str) -> None:
+        self._run("keydown", key)
+
+    def key_up_key(self, key: str) -> None:
+        self._run("keyup", key)
+
+    def press_key(self, key: str) -> None:
+        self._run("key", key)
 
     def click_in_window(self, wid: int, rx: int, ry: int) -> None:
         subprocess.run(

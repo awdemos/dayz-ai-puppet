@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     planner_min_interval_s: float = 5.0
     voice_enabled: bool = True
     voice_ptt_code: int = 24
+    voice_ptt_key: str = "o"
+    voice_input_mode: str = "xtest"
     voice_sink_name: str = "dayz_ai_voice_sink"
     voice_source_name: str = "dayz_ai_voice_src"
     voice_tts_python: str = "/var/home/a/.tmp/opencode/piper-venv/bin/python"

@@ -195,7 +195,9 @@ class VoiceSystem:
         self.settings = settings
         self.on_speech = on_speech
         self.on_speech_start = on_speech_start
-        self.wm = WindowManager(":1")
+        import os
+
+        self.wm = WindowManager(os.environ.get("DISPLAY", ":1"))
         self.is_speaking = threading.Event()
         self.stop_event = threading.Event()
         self.ready = threading.Event()
@@ -326,7 +328,7 @@ class VoiceSystem:
         )
         self.tts.start()
 
-        if self.ptt is None:
+        if self.settings.voice_input_mode != "xtest" and self.ptt is None:
             self.ptt = UInputDevice(
                 [self.settings.voice_ptt_code, 15, 28, 57], display=":1", warmup_s=3.5
             )
@@ -371,9 +373,9 @@ class VoiceSystem:
         text = " ".join(str(text or "").split()).strip()
         if not text:
             return {"ok": False, "error": "empty text"}
-        if self.tts is None or self.ptt is None:
+        use_uinput = getattr(self.settings, "voice_input_mode", "xtest") != "xtest"
+        if self.tts is None or (use_uinput and self.ptt is None):
             self.tts_init_inline()
-        assert self.tts is not None and self.ptt is not None
 
         self.is_speaking.set()
         while True:
@@ -407,7 +409,7 @@ class VoiceSystem:
             time.sleep(0.2)
 
             paplay_rc = -1
-            self.ptt.key_down(self.settings.voice_ptt_code)
+            self._ptt_down(use_uinput)
             try:
                 time.sleep(0.3)
                 r = subprocess.run(
@@ -422,7 +424,7 @@ class VoiceSystem:
                 self.error_log.append(f"paplay error: {e}")
             finally:
                 time.sleep(0.4)
-                self.ptt.key_up(self.settings.voice_ptt_code)
+                self._ptt_up(use_uinput)
 
             wav_path.unlink(missing_ok=True)
             self.last_spoken = text
@@ -434,13 +436,24 @@ class VoiceSystem:
             )
             return {"ok": True, "duration_s": dur, "paplay_rc": paplay_rc, "text": text}
         finally:
-            if self.ptt is not None:
-                try:
-                    self.ptt.key_up(self.settings.voice_ptt_code)
-                except Exception:
-                    pass
+            self._ptt_up(use_uinput)
             time.sleep(1.0)
             self.is_speaking.clear()
+
+    def _ptt_down(self, use_uinput: bool) -> None:
+        if use_uinput and self.ptt is not None:
+            self.ptt.key_down(self.settings.voice_ptt_code)
+        else:
+            self.wm.key_down_key(self.settings.voice_ptt_key)
+
+    def _ptt_up(self, use_uinput: bool) -> None:
+        try:
+            if use_uinput and self.ptt is not None:
+                self.ptt.key_up(self.settings.voice_ptt_code)
+            elif not use_uinput:
+                self.wm.key_up_key(self.settings.voice_ptt_key)
+        except Exception:
+            pass
 
     def tts_init_inline(self) -> None:
         if self.tts is None:
@@ -456,7 +469,7 @@ class VoiceSystem:
                 self.work_dir,
             )
             self.tts.start()
-        if self.ptt is None:
+        if self.ptt is None and getattr(self.settings, "voice_input_mode", "xtest") != "xtest":
             self.ptt = UInputDevice([self.settings.voice_ptt_code], display=":1", warmup_s=3.5)
             self.ptt.open()
 
@@ -613,11 +626,8 @@ class VoiceSystem:
                 self.parec_proc.terminate()
             except Exception:
                 pass
+        self._ptt_up(getattr(self.settings, "voice_input_mode", "xtest") != "xtest")
         if self.ptt is not None:
-            try:
-                self.ptt.key_up(self.settings.voice_ptt_code)
-            except Exception:
-                pass
             self.ptt.close()
         for w in (self.tts, self.stt):
             if w is not None:
