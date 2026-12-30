@@ -294,3 +294,13 @@ All settings are loaded from environment variables or a `.env` file. See `.env.e
 ## License
 
 MIT
+
+## Curriculum mode and stale-state guard (Linux live bridge)
+
+The controller supports ordered curriculum goals (`CURRICULUM_ENABLED=true`, optional `CURRICULUM_FILE`)
+that track real telemetry (`zombies_killed` deltas, position distance, `hands_item`, vitals, elapsed time),
+auto-spawn training zombies with cooldown, auto-advance stage goals and prompts on completion, persist
+success lessons via `ExperienceMemory.record_success`, sidestep repeated water/steep blocks, and stop
+cleanly after the last stage (`CURRICULUM_STOP_ON_COMPLETE=true`). Dead puppets skip LLM calls and file
+state older than `SERVER_STATE_MAX_AGE_S` (default 15s) is treated as disconnected. See
+`docs/ADMIN_GUIDE.md` for the full stage schema and example JSON.

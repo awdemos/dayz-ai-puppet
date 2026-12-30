@@ -144,6 +144,17 @@ class DayZAgent:
                     f"heading_error={game_state.get('heading_error_deg', 0):.1f} deg"
                 )
 
+        if game_state and game_state.get("curriculum_stage"):
+            state_text += (
+                f"\nCurriculum: {game_state['curriculum_stage']}, "
+                f"progress={game_state.get('curriculum_progress', '')}"
+            )
+            if "curriculum_target_bearing_deg" in game_state:
+                state_text += (
+                    f", checkpoint_bearing={game_state['curriculum_target_bearing_deg']:.0f} deg"
+                )
+            state_text += " (advances automatically on completion; do not repeat finished stages)"
+
         if game_state and game_state.get("nearby_landmarks_text"):
             state_text += f"\nNearby towns/landmarks: {game_state['nearby_landmarks_text']}"
         recent_lines = []

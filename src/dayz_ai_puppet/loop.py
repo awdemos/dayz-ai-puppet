@@ -13,6 +13,7 @@ from typing import Any
 from dayz_ai_puppet.agent.actions import ActionType
 from dayz_ai_puppet.agent.kimi import DayZAgent
 from dayz_ai_puppet.config import Settings
+from dayz_ai_puppet.curriculum import CurriculumEngine, load_curriculum_stages, point_distance
 from dayz_ai_puppet.input.controller import DayZInput
 from dayz_ai_puppet.memory.experience import ExperienceMemory
 from dayz_ai_puppet.navigation.gps import GPSNavigator, Landmark
@@ -47,6 +48,7 @@ class DayZAILoop:
             url=settings.server_state_url,
             fallback_file=settings.server_state_file,
             timeout=settings.server_state_timeout,
+            max_age_s=settings.server_state_max_age_s,
         )
         self._running = False
         self._dead = False
@@ -75,6 +77,15 @@ class DayZAILoop:
                 log.info("Navigating to %s at (%.0f, %.0f)", found.name, found.x, found.z)
             else:
                 log.warning("Unknown nav_target_name %r", settings.nav_target_name)
+        self.curriculum: CurriculumEngine | None = (
+            CurriculumEngine(load_curriculum_stages(settings.curriculum_file))
+            if settings.curriculum_enabled
+            else None
+        )
+        self._curriculum_stage_label = ""
+        self._curriculum_progress_text = ""
+        self._curriculum_move_bearing: float | None = None
+        self._shutdown_done = False
 
     def run(self) -> None:
         self._running = True
@@ -104,17 +115,6 @@ class DayZAILoop:
             return
 
         self._tick_count += 1
-        planner_tick = self.agent.has_planner() and (
-            self.settings.vision_every_n_ticks <= 0
-            or self._tick_count % self.settings.vision_every_n_ticks != 0
-        )
-        screenshot_b64 = ""
-        if not planner_tick:
-            screenshot_b64 = self.vision.capture_base64()
-            if getattr(self.vision, "last_capture_blank", False) is True:
-                log.warning("captured frame is black; skipping LLM call")
-                return
-
         state_dict = game_state_obj.to_dict()
         moved = 0.0
         if self._last_pos is not None:
@@ -134,23 +134,75 @@ class DayZAILoop:
             state_dict["nearby_landmarks_text"] = ", ".join(lm_parts)
 
         goal, extra_prompt = self._current_goal_and_prompt()
+        self._curriculum_move_bearing = None
+        curriculum_result = None
+        if self.curriculum is not None:
+            curriculum_result = self.curriculum.evaluate(game_state_obj, moved_m=moved)
+            self._curriculum_stage_label = curriculum_result.stage_label
+            self._curriculum_progress_text = curriculum_result.progress_text
+            if curriculum_result.completed_stage is not None:
+                pos = tuple(float(v) for v in game_state_obj.position)
+                self.memory.record_success(
+                    "curriculum",
+                    pos,
+                    details=(
+                        f"Completed curriculum stage {curriculum_result.completed_stage.id}: "
+                        f"{curriculum_result.completion_summary}"
+                    ),
+                )
+            if not curriculum_result.completed_all:
+                goal = curriculum_result.goal
+                extra_prompt = curriculum_result.prompt
+            state_dict["curriculum_stage"] = curriculum_result.stage_label
+            state_dict["curriculum_progress"] = curriculum_result.progress_text
+            stage = self.curriculum.current_stage
+            if stage is not None and stage.kind == "reach_point":
+                b = self.navigator.bearing(game_state_obj.position, (stage.x, 0.0, stage.z))
+                dist = point_distance(game_state_obj, stage.x, stage.z)
+                self._curriculum_move_bearing = b
+                state_dict["curriculum_target_bearing_deg"] = round(b, 1)
+                state_dict["curriculum_target_distance_m"] = round(dist, 1)
         state_dict["agent_goal"] = goal
         state_dict["agent_prompt"] = extra_prompt
 
-        if self.nav_target is not None:
+        self._last_bridge_payload = None
+        if game_state_obj.health <= 0:
+            if self.settings.server_command_file:
+                self._send_server_command("stop")
+                self._write_audit_record(goal, game_state_obj, [], False)
+            if not self._dead:
+                self._dead = True
+                self._handle_death(state_dict, "")
+            return
+        self._dead = False
+
+        if (
+            curriculum_result is not None
+            and (curriculum_result.completed_all or curriculum_result.command is not None)
+        ):
+            if curriculum_result.command is not None:
+                self._send_command_dict(curriculum_result.command)
+            elif self.settings.server_command_file and self._coach_due(
+                "curriculum_done_stop", 10.0
+            ):
+                self._send_server_command("stop")
+            if self.settings.server_command_file:
+                self._write_audit_record(goal, game_state_obj, [], False)
+            if curriculum_result.completed_all:
+                log.info("Curriculum complete: %s stages finished", len(self.curriculum.history))
+                if self.settings.curriculum_stop_on_complete:
+                    self._running = False
+            return
+
+        if self.nav_target is not None and self._curriculum_move_bearing is None:
             self._target_bearing_deg = self.navigator.bearing(
                 game_state_obj.position, (self.nav_target.x, 0.0, self.nav_target.z)
             )
             state_dict["nav_target_name"] = self.nav_target.name
-            state_dict["nav_bearing_deg"] = round(
-                self.navigator.bearing(
-                    game_state_obj.position, (self.nav_target.x, 0, self.nav_target.z)
-                ),
-                1,
-            )
+            state_dict["nav_bearing_deg"] = round(self._target_bearing_deg, 1)
             state_dict["nav_distance_m"] = round(
                 self.navigator.distance(
-                    game_state_obj.position, (self.nav_target.x, 0, self.nav_target.z)
+                    game_state_obj.position, (self.nav_target.x, 0.0, self.nav_target.z)
                 ),
                 1,
             )
@@ -162,6 +214,17 @@ class DayZAILoop:
             reflex_action = self.reflexes.check(state_dict)
             if reflex_action is not None:
                 self._execute_action(reflex_action)
+                return
+
+        planner_tick = self.agent.has_planner() and (
+            self.settings.vision_every_n_ticks <= 0
+            or self._tick_count % self.settings.vision_every_n_ticks != 0
+        )
+        screenshot_b64 = ""
+        if not planner_tick:
+            screenshot_b64 = self.vision.capture_base64()
+            if getattr(self.vision, "last_capture_blank", False) is True:
+                log.warning("captured frame is black; skipping LLM call")
                 return
 
         lessons: list[str] = []
@@ -188,16 +251,10 @@ class DayZAILoop:
                 goal, game_state_obj, actions, self._last_bridge_payload is not None
             )
 
-        if game_state_obj.health <= 0:
-            # Record death only on the transition into death, not every tick
-            # while health stays <= 0.
-            if not self._dead:
-                self._dead = True
-                self._handle_death(state_dict, screenshot_b64)
-        elif self._dead:
-            self._dead = False
-
     def shutdown(self) -> None:
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         self._running = False
         self.input_ctrl.emergency_stop()
         if self.settings.server_command_file:
@@ -359,12 +416,19 @@ class DayZAILoop:
                 "llm_actions": [(a.type.value, a.params) for a in actions],
                 "coach_or_bridge": self._last_bridge_payload if executed_bridge else None,
             }
+            if self._curriculum_stage_label:
+                record["curriculum_stage"] = self._curriculum_stage_label
+                record["curriculum_progress"] = self._curriculum_progress_text
             p = Path(path)
             p.parent.mkdir(parents=True, exist_ok=True)
             with p.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record) + "\n")
         except Exception as exc:
             log.debug("audit log write failed: %s", exc)
+
+    def _send_command_dict(self, cmd: dict[str, Any]) -> None:
+        kwargs = {k: v for k, v in cmd.items() if k != "action"}
+        self._send_server_command(str(cmd.get("action", "stop")), **kwargs)
 
     def _send_server_command(
         self,
@@ -445,7 +509,10 @@ class DayZAILoop:
                 now = time.monotonic()
                 yaw_deg = max(-180.0, min(180.0, float(p.get("yaw", 0))))
                 if now - self._last_look_cmd_time < 5.0 or self._look_since_last_move:
-                    hb = self._target_bearing_deg if self.nav_target is not None else -1.0
+                    if self._curriculum_move_bearing is not None:
+                        hb = self._curriculum_move_bearing
+                    else:
+                        hb = self._target_bearing_deg if self.nav_target is not None else -1.0
                     self._send_server_command("move", 12.0, 0.0, 0.0, "", hb)
                 else:
                     self._send_server_command("look", 0.0, 0.0, yaw_deg)
@@ -461,7 +528,9 @@ class DayZAILoop:
                 duration = max(0.2, min(6.0, float(p.get("duration", 2.0))))
                 speed = 5.0
                 hb = -1.0
-                if self.nav_target is not None and float(p.get("forward", 0)) >= 0.0:
+                if self._curriculum_move_bearing is not None and float(p.get("forward", 0)) >= 0.0:
+                    hb = self._curriculum_move_bearing
+                elif self.nav_target is not None and float(p.get("forward", 0)) >= 0.0:
                     hb = self._target_bearing_deg
                 self._send_server_command(
                     "move",

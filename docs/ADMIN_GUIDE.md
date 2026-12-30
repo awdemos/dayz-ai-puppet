@@ -76,3 +76,44 @@ in `state.json` so the agent or admin tool can see success or failure reasons.
    (avoid bases or water polygons) enforced by the server step guard.
 5. Expansion AI coexistence: run Expansion AI for ambient NPC combat and use `@DayZAIPuppet` only for the
    LLM-controlled puppets so scripted combat scales to dozens of NPCs while LLMs steer the main actors.
+
+## Curriculum mode (progress-tracked goal sequences)
+
+Set `CURRICULUM_ENABLED=true` (optionally `CURRICULUM_FILE=/path/to/curriculum.json`) to replace single-goal
+prompting with an ordered sequence of stages that advance automatically when their condition is met.
+This fixes the observed post-kill loop where the LLM kept attacking after `zombies_killed` reached 1.
+
+Stage kinds and fields:
+- `equip_weapon`: completes when `hands_item` holds a melee/utility tool (or `item_types` prefix match).
+- `kill_zombies`: completes after `zombies_killed` increases by `target_count` from stage entry baseline.
+  Set `spawn_zombie: true` to have the engine emit a `spawn_zombie` bridge command whenever no tracked
+  training zombie is alive (20s engine-wide spawn cooldown, skipping LLM on spawn ticks). Bridge
+  `spawn_zombie` also gives a `KitchenKnife` if hands are empty.
+- `reach_point`: completes within `radius` of `(x, z)`. Planner prompts get `checkpoint_bearing` and
+  forward `move` commands steer toward the checkpoint bearing via `heading_bearing`.
+- `vitals_min`: completes when `water` and/or `energy` reach `min_water` / `min_energy`.
+- `survive_time`: completes after `duration_s` seconds of wall time on stage.
+
+Behavior:
+- Every tick exposes `curriculum_stage` and `curriculum_progress` to the planner prompt and appends
+  them to `decisions.jsonl` audit records (`curriculum_stage`, `curriculum_progress`).
+- Completing a stage calls `memory.record_success("curriculum", position, details=...)` so subsequent
+  prompts include the success lesson nearby, then immediately advances to the next stage's goal/prompt.
+- Repeated `blocked` results with minimal movement (3 ticks) trigger an alternating +-90 degree sidestep
+  `move` with `heading_bearing` and skip the LLM that tick so the sidestep is not overwritten.
+- Once all stages complete, the controller writes `stop` and, with `CURRICULUM_STOP_ON_COMPLETE=true`
+  (default), sets `_running = False` so `run()` shuts down cleanly.
+- `SERVER_STATE_MAX_AGE_S` (default 15s, 0 disables) marks a stale `state.json` as `connected=False` so
+  a dead server never keeps the controller running on old state. Dead puppets (`health <= 0`) skip LLM
+  calls, send `stop` in bridge mode, and record death once per death transition.
+
+Example JSON:
+```json
+{
+  "stages": [
+    {"id": "approach", "kind": "reach_point", "goal": "Walk to checkpoint", "x": 14040, "z": 13310, "radius": 8},
+    {"id": "kill1", "kind": "kill_zombies", "goal": "Kill 1 training zombie with melee", "target_count": 1, "spawn_zombie": true},
+    {"id": "regroup", "kind": "survive_time", "goal": "Stand still and recover briefly", "duration_s": 10}
+  ]
+}
+```
