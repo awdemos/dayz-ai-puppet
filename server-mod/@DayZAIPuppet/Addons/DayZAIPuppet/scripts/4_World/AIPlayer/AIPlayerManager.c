@@ -8,6 +8,7 @@ class AIPlayerManager
     protected bool m_SpawnedStandalone = false;
     protected float m_ExportInterval = 2.0;
     protected ref Timer m_ControlTimer;
+    protected ref Timer m_WatchTimer;
     protected int m_LastCommandSeq = 0;
     protected float m_MoveRemaining = 0.0;
     protected float m_StrafeRemaining = 0.0;
@@ -68,6 +69,8 @@ class AIPlayerManager
 
         m_AIPlayer = player;
         m_SpawnedStandalone = false;
+        player.SetHealth("", "", 100.0);
+        player.SetHealth("", "Blood", 5000.0);
         m_ExportInterval = exportInterval;
         Print("[DayZAIPuppet] Bound state tracking to puppet client player at " + player.GetPosition());
         StartStateExport(m_ExportInterval);
@@ -115,6 +118,34 @@ class AIPlayerManager
         m_StateExportTimer.Run(intervalSec, this, "ExportState", NULL, true);
         m_ExportRunning = true;
         Print("[DayZAIPuppet] State export running, interval=" + intervalSec + "s");
+    }
+
+    void StartPuppetWatcher(float intervalSec)
+    {
+        m_ExportInterval = intervalSec;
+        if (!m_WatchTimer)
+            m_WatchTimer = new Timer(CALL_CATEGORY_SYSTEM);
+        m_WatchTimer.Run(3.0, this, "CheckPuppetBind", NULL, true);
+        Print("[DayZAIPuppet] Puppet bind watcher started (checks every 3s)");
+    }
+
+    void CheckPuppetBind()
+    {
+        if (m_AIPlayer && !m_SpawnedStandalone)
+            return;
+
+        array<Man> players = new array<Man>();
+        int count = GetGame().GetPlayers(players);
+        for (int i = 0; i < count && i < players.Count(); i++)
+        {
+            PlayerBase pb = PlayerBase.Cast(players.Get(i));
+            if (pb && pb.GetIdentity())
+            {
+                Print("[DayZAIPuppet] Watcher found connected player; binding");
+                BindClientPlayer(pb, m_ExportInterval);
+                return;
+            }
+        }
     }
 
     void StartControlLoop()
