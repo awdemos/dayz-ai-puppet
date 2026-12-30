@@ -58,7 +58,7 @@ ruff format src tests
 ## Key conventions
 
 - `pydantic-settings` loads config from `.env`; copy `.env.example` to `.env` and set `KIMI_API_KEY`.
-- pydirectinput only works on Windows; the rest of the Python code can be developed/tested on Linux/macOS.
+- Input backend `auto` uses pydirectinput when importable (Windows) and X11 XTEST via ctypes `libX11`/`libXtst` on Linux/XWayland (`INPUT_BACKEND=x11` to force). Window focus/capture targets `WINDOW_NAME` via xdotool when available.
 - Screenshots are resized to `CAPTURE_WIDTH x CAPTURE_HEIGHT` and JPEG-encoded before being sent to the Vision API.
 - The server mod writes `state.json` continuously; the controller reads it via `SERVER_STATE_FILE` or `SERVER_STATE_URL`.
 - Reflexes run before the LLM call: prone when shot, melee infected within `REFLEX_MELEE_RANGE`, heal below `REFLEX_LOW_HEALTH_THRESHOLD`.
@@ -68,7 +68,7 @@ ruff format src tests
 - `ModuleNotFoundError: No module named 'dayz_ai_puppet'` means the editable install wasn't run (`uv pip install -e ".[dev]"`).
 - `RuntimeError: pydirectinput requires Windows` is expected on non-Windows development machines.
 - Input injection goes to the currently focused window — DayZ must be focused.
-- The project is experimental; integration with a live DayZ server has not been validated.
+- Server mod `AIMission` binds `state.json` to the connected puppet player (`OnClientReadyEvent`) by default (`spawnStandalone: false` in `$profile:DayZAIPuppet/config.json`); set `spawnStandalone: true` only for server-only standalone testing.
 
 ## Quality gates
 

@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     kimi_api_key: str = ""
     kimi_base_url: str = "https://api.moonshot.ai/v1"
     kimi_model: str = "kimi-k2.6"
+    kimi_temperature: float | None = None
+    kimi_max_tokens: int = 1536
+    kimi_token_file: str = ""
+
+    # Input and window target (Linux X11/XWayland)
+    input_backend: str = "auto"  # auto, pydirectinput, x11
+    x_display: str = ""  # empty uses DISPLAY environment variable
+    window_name: str = "DayZ"
 
     # ── AI Controller ─────────────────────────────────────────────────
     tick_rate: float = 2.0  # seconds between decision cycles

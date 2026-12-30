@@ -1,14 +1,15 @@
 modded class MissionServer
 {
-    protected ref Timer m_AITimer;
+    protected float m_AIExportInterval = 2.0;
+    protected vector m_AISpawnPosition = "6600 0 2600";
+    protected bool m_AISpawnStandalone = false;
 
     override void OnInit()
     {
         super.OnInit();
 
-        Print("[DayZAIPuppet] MissionServer OnInit — initializing AI system");
-
-        vector spawnPos = "6600 0 2600";
+        Print("[DayZAIPuppet] MissionServer OnInit - initializing AI puppet bridge");
+        AIStateExporter.ExportDisconnected();
 
         string configPath = "$profile:DayZAIPuppet/config.json";
         AIConfigData config = new AIConfigData();
@@ -16,30 +17,75 @@ modded class MissionServer
         {
             JsonFileLoader<AIConfigData>.JsonLoadFile(configPath, config);
             if (config.spawnPosition != vector.Zero)
-                spawnPos = config.spawnPosition;
+                m_AISpawnPosition = config.spawnPosition;
+            if (config.exportInterval > 0.2)
+                m_AIExportInterval = config.exportInterval;
+            m_AISpawnStandalone = config.spawnStandalone;
             Print("[DayZAIPuppet] Loaded config from " + configPath);
         }
         else
         {
-            config.spawnPosition = spawnPos;
-            config.exportInterval = 2.0;
+            config.spawnPosition = m_AISpawnPosition;
+            config.exportInterval = m_AIExportInterval;
             config.initialGear = true;
+            config.spawnStandalone = m_AISpawnStandalone;
 
             MakeDirectory("$profile:DayZAIPuppet");
             JsonFileLoader<AIConfigData>.JsonSaveFile(configPath, config);
             Print("[DayZAIPuppet] Created default config at " + configPath);
         }
 
-        float delay = 10.0;
-        GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(SpawnAndStartAI, delay * 1000, false, spawnPos, config.exportInterval);
+        if (m_AISpawnStandalone)
+        {
+            vector pos = m_AISpawnPosition;
+            float interval = m_AIExportInterval;
+            GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(SpawnStandaloneAI, 10000, false, pos, interval);
+        }
+        else
+        {
+            Print("[DayZAIPuppet] Puppet client mode: waiting for connected player");
+        }
     }
 
-    void SpawnAndStartAI(vector position, float exportInterval)
+    override void OnClientPrepareEvent(PlayerIdentity identity, out bool useDB, out vector pos, out float yaw, out int preloadTimeout)
     {
-        Print("[DayZAIPuppet] Spawning AI player...");
-        AIPlayerManager.GetInstance().SpawnAIPlayer(position);
-        AIPlayerManager.GetInstance().StartStateExport(exportInterval);
-        Print("[DayZAIPuppet] AI system fully operational");
+        super.OnClientPrepareEvent(identity, useDB, pos, yaw, preloadTimeout);
+        preloadTimeout = 900;
+        Print("[DayZAIPuppet] Extended client preload timeout by 900s additional");
+    }
+
+    override void OnClientReadyEvent(PlayerIdentity identity, PlayerBase player)
+    {
+        super.OnClientReadyEvent(identity, player);
+        if (player)
+            AIPlayerManager.GetInstance().BindClientPlayer(player, m_AIExportInterval);
+    }
+
+    override void OnClientReconnectEvent(PlayerIdentity identity, PlayerBase player)
+    {
+        super.OnClientReconnectEvent(identity, player);
+        if (player)
+            AIPlayerManager.GetInstance().BindClientPlayer(player, m_AIExportInterval);
+    }
+
+    override void OnClientRespawnEvent(PlayerIdentity identity, PlayerBase player)
+    {
+        super.OnClientRespawnEvent(identity, player);
+        if (player)
+            AIPlayerManager.GetInstance().BindClientPlayer(player, m_AIExportInterval);
+    }
+
+    override void OnClientDisconnectedEvent(PlayerIdentity identity, PlayerBase player, int logoutTime, bool authFailed)
+    {
+        AIPlayerManager.GetInstance().UnbindClientPlayer(player);
+        super.OnClientDisconnectedEvent(identity, player, logoutTime, authFailed);
+    }
+
+    void SpawnStandaloneAI(vector position, float exportInterval)
+    {
+        Print("[DayZAIPuppet] Spawning standalone AI player...");
+        AIPlayerManager.GetInstance().SpawnAIPlayer(position, exportInterval);
+        Print("[DayZAIPuppet] Standalone AI system fully operational");
     }
 }
 
@@ -48,4 +94,5 @@ class AIConfigData
     vector spawnPosition = "6600 0 2600";
     float exportInterval = 2.0;
     bool initialGear = true;
+    bool spawnStandalone = false;
 }

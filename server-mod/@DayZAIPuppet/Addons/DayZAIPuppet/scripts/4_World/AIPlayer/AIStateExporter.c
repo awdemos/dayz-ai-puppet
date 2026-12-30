@@ -1,38 +1,80 @@
+class AINearbyEntity
+{
+    string type;
+    float distance;
+    string direction;
+}
+
 class AIStateExporter
 {
-    static void ExportState(PlayerBase player)
+    protected static float s_LastHealth = -1.0;
+
+    static void ExportDisconnected()
+    {
+        AIStateData state = new AIStateData();
+        state.connected = false;
+        state.health = 0.0;
+        state.bleeding = false;
+        JsonFileLoader<AIStateData>.JsonSaveFile("$profile:DayZAIPuppet/state.json", state);
+    }
+
+    static void ExportState(PlayerBase player, bool connected)
     {
         if (!player)
+        {
+            ExportDisconnected();
             return;
+        }
 
         AIStateData state = new AIStateData();
+        state.connected = connected;
         state.health = player.GetHealth("", "");
-        state.blood = player.GetHealth("GlobalHealth", "Blood");
+        state.blood = player.GetHealth("", "Blood");
         state.energy = player.GetStatEnergy().Get();
         state.water = player.GetStatWater().Get();
         state.stamina = player.GetStatStamina().Get();
-        state.position = player.GetPosition();
-        state.direction = player.GetDirection();
+
+        vector pos = player.GetPosition();
+        state.position.Clear();
+        state.position.Insert(pos[0]);
+        state.position.Insert(pos[1]);
+        state.position.Insert(pos[2]);
+
+        vector dir = player.GetDirection();
+        state.direction.Clear();
+        state.direction.Insert(dir[0]);
+        state.direction.Insert(dir[1]);
+        state.direction.Insert(dir[2]);
+
         state.bleeding = player.IsBleeding();
 
         EntityAI handsEntity = player.GetHumanInventory().GetEntityInHands();
         if (handsEntity)
-            state.handsItem = handsEntity.GetType();
+            state.hands_item = handsEntity.GetType();
+        else
+            state.hands_item = "";
+
+        float dayTime = GetGame().GetDayTime();
+        int hour = (int)dayTime;
+        int minute = (int)((dayTime - hour) * 60.0);
+        state.time_of_day = string.Format("%1:%2", hour.ToString(), minute.ToString());
 
         ExportInventory(player, state);
+        ExportNearby(player, state, pos);
 
-        string json;
+        if (s_LastHealth < 0)
+            s_LastHealth = state.health;
+        state.recent_damage = s_LastHealth - state.health;
+        s_LastHealth = state.health;
+
         JsonFileLoader<AIStateData>.JsonSaveFile("$profile:DayZAIPuppet/state.json", state);
-
-        JsonFileLoader<AIStateData>.JsonMakeData(json, state);
     }
 
     static void ExportInventory(PlayerBase player, AIStateData state)
     {
+        state.inventory.Clear();
         if (!player)
             return;
-
-        state.inventory.Clear();
 
         array<EntityAI> items = new array<EntityAI>();
         player.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
@@ -41,26 +83,89 @@ class AIStateExporter
         {
             EntityAI item = items.Get(i);
             if (item)
-            {
                 state.inventory.Insert(item.GetType());
-            }
         }
+    }
+
+    static void ExportNearby(PlayerBase player, AIStateData state, vector pos)
+    {
+        state.nearby_entities.Clear();
+        array<Object> objects = new array<Object>();
+        GetGame().GetObjectsAtPosition(pos, 45.0, objects, null);
+
+        foreach (Object obj : objects)
+        {
+            if (state.nearby_entities.Count() >= 12)
+                break;
+            if (!obj || obj == player)
+                continue;
+
+            string label = "";
+            if (PlayerBase.Cast(obj))
+                label = "Player";
+            else if (ZombieBase.Cast(obj))
+                label = "Zombie";
+            else
+                continue;
+
+            vector target = Vector(0, 0, 0);
+            PlayerBase pb = PlayerBase.Cast(obj);
+            if (pb)
+                target = pb.GetPosition();
+            else
+            {
+                ZombieBase zb = ZombieBase.Cast(obj);
+                if (zb)
+                    target = zb.GetPosition();
+            }
+
+            float dx = target[0] - pos[0];
+            float dz = target[2] - pos[2];
+            float dist = Math.Sqrt(dx * dx + dz * dz);
+            if (dist < 1.0 || dist > 45.0)
+                continue;
+
+            float bearing = Math.Atan2(dx, dz) * Math.RAD2DEG;
+            if (bearing < 0)
+                bearing += 360.0;
+
+            AINearbyEntity info = new AINearbyEntity();
+            info.type = label;
+            info.distance = Math.Round(dist * 10.0) / 10.0;
+            info.direction = CompassLabel(bearing);
+            state.nearby_entities.Insert(info);
+        }
+    }
+
+    static string CompassLabel(float bearingDeg)
+    {
+        if (bearingDeg >= 337.5 || bearingDeg < 22.5) return "N";
+        if (bearingDeg < 67.5) return "NE";
+        if (bearingDeg < 112.5) return "E";
+        if (bearingDeg < 157.5) return "SE";
+        if (bearingDeg < 202.5) return "S";
+        if (bearingDeg < 247.5) return "SW";
+        if (bearingDeg < 292.5) return "W";
+        return "NW";
     }
 }
 
 class AIStateData
 {
+    bool connected = false;
     float health;
     float blood;
     float energy;
     float water;
     float stamina;
-    vector position;
-    vector direction;
+    ref array<float> position = new array<float>();
+    ref array<float> direction = new array<float>();
     bool bleeding;
-    string handsItem;
+    string hands_item;
     ref array<string> inventory = new array<string>();
-    float recentDamage;
-    string timeOfDay;
-    float temperature;
+    ref array<AINearbyEntity> nearby_entities = new array<AINearbyEntity>();
+    float recent_damage;
+    float max_health = 100.0;
+    string time_of_day;
+    float temperature = 36.6;
 }
