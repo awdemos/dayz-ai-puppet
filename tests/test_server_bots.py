@@ -345,3 +345,19 @@ def test_pact_move_action_and_tagged_nearby_players():
         (12.0, "bot2"),
         (20.0, "Player"),
     ]
+
+
+def test_handshake_ack_prioritized_over_older_plain_chat():
+    entries = [
+        {"ts": 1000.0, "bot_id": "bot3", "text": "hello", "to_id": "bot1", "pos": []},
+        {
+            "ts": 1001.0,
+            "bot_id": "bot2",
+            "text": "yes",
+            "to_id": "bot1",
+            "pos": [],
+            "ack_type": "accept_alliance",
+        },
+    ]
+    c, _ = select_social_candidate(entries, "bot1", (0, 0, 0), set(), False, True, 1005.0)
+    assert c is not None and c.get("ack_type") == "accept_alliance"
