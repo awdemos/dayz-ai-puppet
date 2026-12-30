@@ -38,6 +38,9 @@ class GameState:
     stance: str = "stand"
     last_action_result: str = ""
     zombies_killed: int = 0
+    tracked_zombies_alive: int = 0
+    tracked_target_dist: float = -1.0
+    tracked_target_hp: float = -1.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -47,6 +50,9 @@ class GameState:
             "stance": self.stance,
             "last_action_result": self.last_action_result,
             "zombies_killed": self.zombies_killed,
+            "tracked_zombies_alive": self.tracked_zombies_alive,
+            "tracked_target_dist": self.tracked_target_dist,
+            "tracked_target_hp": self.tracked_target_hp,
             "health": self.health,
             "blood": self.blood,
             "energy": self.energy,
@@ -136,6 +142,9 @@ class ServerStateClient:
             stance=str(data.get("stance", "stand")),
             last_action_result=str(data.get("last_action_result", "")),
             zombies_killed=int(data.get("zombies_killed", 0)),
+            tracked_zombies_alive=int(data.get("tracked_zombies_alive", 0)),
+            tracked_target_dist=float(data.get("tracked_target_dist", -1.0)),
+            tracked_target_hp=float(data.get("tracked_target_hp", -1.0)),
         )
 
     def _read_file_state(self) -> GameState:

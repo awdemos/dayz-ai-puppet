@@ -286,6 +286,16 @@ class DayZAILoop:
         if not self.settings.bridge_coach_enabled:
             return False
         inv = set(gs.inventory)
+        # 0. Active training target hunt (spawned zombie tracked by server mod)
+        if gs.tracked_zombies_alive > 0 and self._coach_due("hunt_attack", 2.5):
+            self._send_server_command("attack")
+            log.info(
+                "Coach reflex: attack tracked zombie (dist=%.1f hp=%.1f)",
+                gs.tracked_target_dist,
+                gs.tracked_target_hp,
+            )
+            return True
+
         # 1. Self-defense against close zombies
         for e in gs.nearby_entities:
             if str(e.get("type", "")).lower() == "zombie":
