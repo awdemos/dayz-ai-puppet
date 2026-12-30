@@ -469,3 +469,40 @@ Run your own staged test:
 ```bash
 .venv/bin/python tools/bot_load_test.py --stages 10,25,50 --duration 180 --warmup 25 --leave-count 12
 ```
+
+## Negotiated Friendships, Truces, Trades, and Alliances
+
+Server-side bots now form persistent, behavior-changing relationships instead of only chatting:
+
+- Identity-tagged perception: `nearby_targets` player entries are tagged (`"Player:bot2 (14m NE)"`,
+  `"Player:Frost (20m W)"`, `"Player:human_<steamId> (..)"`) so bots know *which* survivor is nearby.
+- Per-bot persistent relationship book: `$profile:DayZAIPuppet/bots/<botId>/relationships.json` stores
+  trust score (-100..100), encounter count, recent conversation turns (both sides' lines), active pact
+  type and expiry, executed trade history, and pending offers. Pacts persist across controller restarts.
+- Deterministic handshake protocol with LLM-generated speech:
+  - Bots propose alliances, non-aggression truces, or trades when trust and inventory thresholds pass.
+  - Receiver evaluates against its own trust rules (`alliance` needs trust >= 18 for bot proposals, >= 10
+    for human requests). Accepted proposals form the pact on the receiver immediately and send a
+    structured `ack_type` back so the proposer forms the matching pact symmetrically. Terminal
+    acknowledgements are tagged `kind: "ack_note"` and not re-answered, so handshakes always terminate.
+  - Trades select a spare food/drink/medical item from the bot's inventory and **actually drop that item
+    on the ground** once (tracked in `executed_trades`), so partners can loot it.
+  - The LLM only writes the natural spoken line matching the already-decided outcome and receives trust
+    score, active pact, and the last 6 turns of conversation history as context.
+- Pacts bind movement policy: bots with an active `alliance` pact follow and regroup near their partner
+  (override travel moves toward partner when >16m away, suppressing far LLM travel pulls while still
+  honoring heal/eat/drink and close-zombie survival reflexes). Alliances last 10 minutes, truces 10
+  minutes, trade pacts 5 minutes and auto-expire.
+- Human-to-bot negotiation channels:
+  - In-game text chat: `MissionServer.OnEvent` hooks `ChatMessageEventTypeID` into `$profile:DayZAIPuppet/human_inbox.json`
+    and `BotSupervisor` ingests new lines into `SocialFeed` with speaker position.
+  - Bot-to-human game chat: bots' replies are written to `bots/chat_out.json` (per-bot sequence acked via
+    `chatSeqs` in `bots_state.json`) and the server delivers them via native `GetGame().ChatMP` as
+    `"<BotName>: <line>"` in green friendly chat, either to the addressed human tag anywhere on the map
+    or broadcast to human players within 100m (rate-limited to 1 broadcast per 6s per bot).
+  - Frost voice bridge: nearby bots ingest new Frost `voice_history.jsonl` `heard`/`spoken` entries
+    tagged with Frost's live position, so bots within 90m hear what Frost says on VOIP.
+  - HTTP simulation endpoint: `POST http://127.0.0.1:8766/human_say` with
+    `{"text": "Ember, let's form an alliance!", "from": "Drew", "to_bot": "Ember"}` (optional `id`, `x`, `z`).
+- `GET :8766/status` includes per-bot `relationships` (trust, pact, seconds left, trade item) and
+  `active_alliance` label, plus `ally_follow:<name>` modes showing pact movement live.

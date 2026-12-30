@@ -13,6 +13,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from dayz_ai_puppet.bots.negotiation import (
+    RelationshipBook,
+    evaluate_negotiation,
+    pact_move_action,
+)
 from dayz_ai_puppet.live.bridge import ALLOWED_BRIDGE_ACTIONS
 from dayz_ai_puppet.live.planner import LivePlanner
 from dayz_ai_puppet.live.policy import SurvivalPolicy, WaypointDirector
@@ -42,10 +47,10 @@ def persona_decide_system(name: str, style: str) -> str:
         f"Your survivor name is {name}. Personality: {style}\n"
         f"{FOOD_HUE}\n"
         'Return ONLY one JSON object: {"thought":"short reason","action":"<name>","params":{...}}\n'
-        "Actions: move {\"forward\":0.8,\"duration\":3-5,\"heading_bearing\":0-360}, "
-        "loot {\"item\":\"ClassName\"}, equip {\"item\":\"\"}, attack {}, "
-        "stance {\"stance\":\"crouch|stand\"}, "
-        "eat {}, drink {}, heal {}, look {\"yaw\":-60..60}, stop {}.\n"
+        'Actions: move {"forward":0.8,"duration":3-5,"heading_bearing":0-360}, '
+        'loot {"item":"ClassName"}, equip {"item":""}, attack {}, '
+        'stance {"stance":"crouch|stand"}, '
+        'eat {}, drink {}, heal {}, look {"yaw":-60..60}, stop {}.\n'
         "Do not repeat a failed action. JSON only, plain text, no em-dashes."
     )
     return base
@@ -87,9 +92,13 @@ def load_manifest(path: Path) -> list[tuple[str, str]]:
 def parse_nearby_players(targets: list[str]) -> list[tuple[float, str]]:
     out: list[tuple[float, str]] = []
     for s in targets or []:
-        m = re.match(r"^Player\s*\((\d+(?:\.\d+)?)m\s+[A-Z]{1,2}\)$", str(s).strip())
+        m = re.match(
+            r"^Player(?::([^\s()]+))?\s*\((\d+(?:\.\d+)?)m\s+[A-Z]{1,2}\)$",
+            str(s).strip(),
+        )
         if m:
-            out.append((float(m.group(1)), str(s).strip()))
+            tag = m.group(1) or "Player"
+            out.append((float(m.group(2)), tag))
     return sorted(out, key=lambda t: t[0])
 
 
@@ -137,7 +146,14 @@ def parse_batch_agents(data: dict[str, Any]) -> list[dict[str, Any]]:
             nearby_items=_split_pipe(_arr(data, "nearbyItems", i, "")),
             inventory=_split_comma(_arr(data, "inventory", i, "")),
         )
-        out.append({"id": str(bid), "name": str(bname), "gs": gs})
+        out.append(
+            {
+                "id": str(bid),
+                "name": str(bname),
+                "gs": gs,
+                "chat_seq": int(_arr(data, "chatSeqs", i, 0)),
+            }
+        )
     return out
 
 
@@ -196,6 +212,16 @@ def build_batch_cmd(pending: dict[str, tuple[int, float, dict[str, Any]]]) -> di
     return out
 
 
+def build_chat_out_batch(pending: dict[str, tuple[int, float, str, str]]) -> dict[str, Any]:
+    out: dict[str, Any] = {"botIds": [], "toIds": [], "texts": [], "seqs": []}
+    for bid, (seq, _ts, text, to_id) in pending.items():
+        out["botIds"].append(bid)
+        out["toIds"].append(to_id)
+        out["texts"].append(text[:160])
+        out["seqs"].append(int(seq))
+    return out
+
+
 def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".{threading.get_ident()}.tmp")
@@ -216,6 +242,8 @@ def select_social_candidate(
         ets = float(e.get("ts", 0.0))
         if e.get("bot_id") == my_id:
             continue
+        if e.get("kind") == "ack_note":
+            continue
         key = f"{e.get('bot_id')}:{ets}"
         if key in handled_keys:
             continue
@@ -223,18 +251,23 @@ def select_social_candidate(
         if age_s > 120.0 or age_s < -30.0:
             continue
         epos = e.get("pos") or []
-        if epos and len(epos) >= 3 and pos != (0.0, 0.0, 0.0):
+        to_id_check = str(e.get("to_id", ""))
+        if epos and len(epos) >= 3 and pos != (0.0, 0.0, 0.0) and to_id_check != my_id:
             dx = float(epos[0]) - pos[0]
             dz = float(epos[2]) - pos[2]
             if (dx * dx + dz * dz) ** 0.5 > 90.0:
                 continue
         to_id = str(e.get("to_id", ""))
+        is_human_sender = (
+            str(e.get("bot_id", "")).startswith("human_") or str(e.get("bot_id", "")) == "Frost"
+        )
         if to_id == my_id and directed_ok:
+            return e, key
+        if is_human_sender and to_id == "" and directed_ok:
             return e, key
         if to_id == "" and cooldown_ok:
             already_answered = any(
-                float(o.get("ts", 0)) > ets
-                and str(o.get("to_id", "")) == str(e.get("bot_id", ""))
+                float(o.get("ts", 0)) > ets and str(o.get("to_id", "")) == str(e.get("bot_id", ""))
                 for o in entries
             )
             if not already_answered:
@@ -268,6 +301,7 @@ class SocialFeed:
         to_name: str = "",
         pos: list[float] | None = None,
         kind: str = "say",
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         rec = {
             "ts": round(time.time(), 3),
@@ -279,6 +313,10 @@ class SocialFeed:
             "pos": [round(float(v), 1) for v in (pos or [])],
             "kind": kind,
         }
+        for k in ("proposal_type", "proposal_item", "ack_type", "ack_item"):
+            val = str((extra or {}).get(k, ""))
+            if val:
+                rec[k] = val
         with self._lock:
             self._entries.append(rec)
             self._entries = self._entries[-500:]
@@ -296,7 +334,9 @@ class SocialFeed:
 
 
 class BotAgent:
-    def __init__(self, bot_id: str, name: str, settings: Any, index: int) -> None:
+    def __init__(
+        self, bot_id: str, name: str, settings: Any, index: int, base_dir: Path | None = None
+    ) -> None:
         self.bot_id = bot_id
         self.name = name
         style = PERSONAS.get(name.split("_")[0], "Friendly, pragmatic survivor.")
@@ -316,9 +356,13 @@ class BotAgent:
         self.llm_future: concurrent.futures.Future | None = None
         self.llm_queued_at = 0.0
         self.social_future: concurrent.futures.Future | None = None
-        self.social_meta: dict[str, str] = {}
         self.social_queued_at = 0.0
         self.seq = random.randint(1, 500_000_000)
+        self.chat_seq = 1
+        self.book = RelationshipBook((base_dir or Path("/tmp")) / bot_id / "relationships.json")
+        self.social_meta: dict[str, str] = {}
+        self.last_book_save = 0.0
+        self.policy_last_reason = ""
         self.status: dict[str, Any] = {}
 
     def next_seq(self) -> int:
@@ -327,11 +371,14 @@ class BotAgent:
 
 
 class BotAdminServer:
-    def __init__(self, port: int, status_fn, feed: SocialFeed, agents_getter) -> None:
+    def __init__(
+        self, port: int, status_fn, feed: SocialFeed, agents_getter, human_say_cb=None
+    ) -> None:
         self.port = port
         self.status_fn = status_fn
         self.feed = feed
         self.agents_getter = agents_getter
+        self.human_say_cb = human_say_cb
         self.httpd: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
 
@@ -383,6 +430,14 @@ class BotAdminServer:
                     target.last_said = text[:220]
                     self._json(200, {"ok": True, "posted": rec})
                     return
+                if self.path == "/human_say" and outer.human_say_cb is not None:
+                    text = " ".join(str(data.get("text", "")).split()).strip()
+                    if not text:
+                        self._json(400, {"ok": False, "error": "text required"})
+                        return
+                    res = outer.human_say_cb(data)
+                    self._json(200, res)
+                    return
                 self._json(404, {"ok": False, "error": "not found"})
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
@@ -424,11 +479,22 @@ class BotSupervisor:
         self._social_last_refill = time.monotonic()
         self._last_metrics_ts = 0.0
         self._metrics_path = self.base_dir / "metrics.jsonl"
+        self.chat_out_path = self.base_dir / "chat_out.json"
+        self.human_inbox_path = self.base_dir.parent / "human_inbox.json"
+        self._pending_chat: dict[str, tuple[int, float, str, str]] = {}
+        self._last_human_inbox_seq = 0
+        self._frost_pos: tuple[float, float, float] | None = None
+        self._frost_voice_offsets: dict[str, int] = {}
+        self._last_frost_poll = 0.0
+        self._pos_by_id: dict[str, tuple[float, float, float]] = {}
+        self._label_by_id: dict[str, str] = {}
+        self._last_save_books = 0.0
         self.admin = BotAdminServer(
             settings.bots_admin_port,
             self.build_status,
             self.feed,
             lambda: self.agents,
+            human_say_cb=self.inject_human_message,
         )
 
     def _read_batch_state(self) -> dict[str, Any]:
@@ -483,6 +549,13 @@ class BotSupervisor:
                 bid: (ag.status or {"bot_id": bid, "name": ag.name, "mode": ag.mode})
                 for bid, ag in self.agents.items()
             }
+        now_wall = time.time()
+        with self._lock:
+            for bid, ag in self.agents.items():
+                entry = bots.get(bid) or {}
+                entry["relationships"] = ag.book.summary(now_wall)
+                ap = ag.book.active_alliance_partner(now_wall)
+                entry["active_alliance"] = ag.book.get(ap).label if ap else ""
         return {
             "ts": round(time.time(), 3),
             "count": len(bots),
@@ -506,7 +579,7 @@ class BotSupervisor:
             for i, p in enumerate(parsed):
                 bid, name = p["id"], p["name"]
                 if bid not in self.agents or self.agents[bid].name != name:
-                    self.agents[bid] = BotAgent(bid, name, self.settings, i)
+                    self.agents[bid] = BotAgent(bid, name, self.settings, i, self.base_dir)
 
     def _peer_distances(self, my_id: str, pos: tuple[float, ...]) -> list[tuple[float, str]]:
         with self._lock:
@@ -540,6 +613,7 @@ class BotSupervisor:
         wname, _wx, _wz, wbearing, wdist = ag.waypoints.target_for(gs.position)
         wp = (wbearing, wdist, wname)
         dec = ag.policy.step(gs, speaking=False, waypoint=wp)
+        ag.policy_last_reason = dec.reason
         mode = f"policy:{dec.reason}"
         if dec.action is not None:
             self._queue_action(ag, dec.action)
@@ -581,8 +655,155 @@ class BotSupervisor:
                 log.debug("bot %s LLM decide failed: %s", ag.bot_id, exc)
         return mode
 
+    def _is_human_tag(self, tag: str) -> bool:
+        return tag == "Frost" or tag.startswith("human_")
+
+    def inject_human_message(self, data: dict[str, Any]) -> dict[str, Any]:
+        text = " ".join(str(data.get("text", "")).split()).strip()[:180]
+        name = str(data.get("from", "Survivor")).strip() or "Survivor"
+        hid = str(data.get("id", "")).strip() or f"human_{name}"
+        to_bot = str(data.get("to_bot", "")).strip()
+        to_id = ""
+        if to_bot:
+            for bid, ag in self.agents.items():
+                if bid == to_bot or ag.name.lower() == to_bot.lower():
+                    to_id = bid
+                    break
+        try:
+            x = float(data.get("x", 0.0) or 0.0)
+            z = float(data.get("z", 0.0) or 0.0)
+            pos = [x, 6.0, z] if (x or z) else list(self._frost_pos or (0.0, 0.0, 0.0))
+        except Exception:
+            pos = list(self._frost_pos or (0.0, 0.0, 0.0))
+        rec = self.feed.post(hid, name, text, to_id=to_id, pos=pos, kind="human_chat")
+        self._label_by_id[hid] = name
+        return {"ok": True, "posted": rec}
+
+    def _read_human_inbox(self) -> None:
+        if not self.human_inbox_path.exists():
+            return
+        try:
+            data = json.loads(self.human_inbox_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        seqs = data.get("seqs") or []
+        if seqs and max(seqs) < self._last_human_inbox_seq:
+            self._last_human_inbox_seq = 0
+        for i, sq in enumerate(seqs):
+            if int(sq) <= self._last_human_inbox_seq:
+                continue
+            sender = str(_arr(data, "senders", i, "human_unknown"))
+            name = str(_arr(data, "names", i, sender))
+            text = str(_arr(data, "texts", i, "")).strip()
+            if not text:
+                continue
+            pos = [float(_arr(data, "xs", i, 0.0)), 6.0, float(_arr(data, "zs", i, 0.0))]
+            self.feed.post(sender, name, text, to_id="", pos=pos, kind="human_chat")
+            self._label_by_id[sender] = name
+            log.info("In-game human chat %s: %s", name, text)
+        if seqs:
+            self._last_human_inbox_seq = max(int(s) for s in seqs)
+
+    def _poll_frost_bridge(self) -> None:
+        import glob
+
+        now = time.time()
+        if now - self._last_frost_poll < 2.5:
+            return
+        self._last_frost_poll = now
+        main_state = self.base_dir.parent / "state.json"
+        try:
+            if main_state.exists() and time.time() - main_state.stat().st_mtime < 10.0:
+                md = json.loads(main_state.read_text(encoding="utf-8"))
+                pos = md.get("position") or []
+                if md.get("connected") and len(pos) >= 3 and pos[0] != 0:
+                    self._frost_pos = (float(pos[0]), float(pos[1]), float(pos[2]))
+        except Exception:
+            pass
+        if self._frost_pos is not None:
+            self._pos_by_id["Frost"] = self._frost_pos
+            self._label_by_id["Frost"] = "Frost"
+
+        # Bridge new Frost voice transcripts (heard and spoken) so nearby bots hear voice chat.
+        files = sorted(
+            glob.glob("/tmp/dayz-voice-*/voice_history.jsonl"),
+            key=lambda p: Path(p).stat().st_mtime if Path(p).exists() else 0,
+            reverse=True,
+        )
+        active_files = files[:2]
+        for fp in active_files:
+            p = Path(fp)
+            try:
+                sz = p.stat().st_size
+            except OSError:
+                continue
+            if fp not in self._frost_voice_offsets:
+                self._frost_voice_offsets[fp] = sz
+                continue
+            off = self._frost_voice_offsets[fp]
+            if sz < off:
+                off = 0
+            if sz == off:
+                continue
+            try:
+                with p.open("r", encoding="utf-8") as fh:
+                    fh.seek(off)
+                    chunk = fh.read()
+                    self._frost_voice_offsets[fp] = fh.tell()
+            except OSError:
+                continue
+            if self._frost_pos is None:
+                continue
+            for line in chunk.splitlines():
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                kind = rec.get("kind")
+                text = str(rec.get("text", "")).strip()
+                if kind in ("heard", "spoken") and len(text) >= 4:
+                    self.feed.post(
+                        "Frost",
+                        "Frost",
+                        text[:180],
+                        to_id="",
+                        pos=list(self._frost_pos),
+                        kind="human_voice",
+                    )
+
+    def _resolve_label(self, tag: str) -> str:
+        if tag in self.agents:
+            return self.agents[tag].name
+        if tag in self._label_by_id:
+            return self._label_by_id[tag]
+        if tag.startswith("human_"):
+            return tag.replace("human_", "")
+        return tag or "another survivor"
+
+    def _queue_trade_drop(self, ag: BotAgent, item: str, speaker_id: str, now: float) -> bool:
+        if not item or item not in (ag.status.get("inventory") or []):
+            return False
+        marker = f"{speaker_id}:{int(now)}:{item}"
+        rel = ag.book.get(speaker_id)
+        if marker in rel.executed_trades:
+            return False
+        ag.book.mark_trade_executed(speaker_id, marker)
+        self._queue_action(ag, {"action": "drop", "params": {"item": item}})
+        return True
+
+    def _queue_game_chat(self, ag: BotAgent, text: str, to_id: str) -> None:
+        now_m = time.monotonic()
+        pend = self._pending_chat.get(ag.bot_id)
+        if pend is not None and now_m - pend[1] < 6.0:
+            # Keep an undelivered queued line rather than dropping it entirely unless stale.
+            return
+        ag.chat_seq += 1
+        deliver_to = to_id if self._is_human_tag(to_id) else ""
+        self._pending_chat[ag.bot_id] = (ag.chat_seq, now_m, text[:150], deliver_to)
+
     def _tick_social_for_agent(self, ag: BotAgent, gs: GameState) -> None:
         now_m = time.monotonic()
+        now_w = time.time()
         self._social_tokens = min(
             2.0,
             self._social_tokens
@@ -593,85 +814,180 @@ class BotSupervisor:
         if ag.social_future is not None:
             if ag.social_future.done():
                 fut = ag.social_future
-                meta = ag.social_meta
+                meta = dict(ag.social_meta)
                 ag.social_future = None
                 ag.social_meta = {}
                 try:
                     text = clean_reply(fut.result())
                 except Exception as exc:
-                    log.debug("bot %s social LLM failed: %s", ag.bot_id, exc)
+                    log.debug("bot %s negotiation LLM failed: %s", ag.bot_id, exc)
                     return
+                to_id = meta.get("to_id", "")
+                extra = {
+                    "proposal_type": meta.get("proposal_type", ""),
+                    "proposal_item": meta.get("proposal_item", ""),
+                    "ack_type": meta.get("ack_type", ""),
+                    "ack_item": meta.get("ack_item", ""),
+                }
+                kind = meta.get("kind", "say")
                 self.feed.post(
                     ag.bot_id,
                     ag.name,
                     text,
-                    to_id=meta.get("to_id", ""),
+                    to_id=to_id,
                     to_name=meta.get("to_name", ""),
                     pos=list(gs.position),
+                    kind=kind,
+                    extra=extra,
                 )
                 ag.last_said = text
-                ag.last_social_ts = time.monotonic()
+                ag.last_social_ts = now_m
+                if meta.get("book_target"):
+                    ag.book.record_turn(meta["book_target"], ag.name, text, now_w)
+                if to_id and self._is_human_tag(to_id):
+                    self._queue_game_chat(ag, text, to_id)
+                elif kind != "ack_note" and self._frost_pos is not None:
+                    dx = gs.position[0] - self._frost_pos[0]
+                    dz = gs.position[2] - self._frost_pos[2]
+                    if (dx * dx + dz * dz) ** 0.5 <= 95.0:
+                        self._queue_game_chat(ag, text, "")
             return
 
-        cooldown_ok = time.monotonic() - ag.last_social_ts > ag.next_social_interval
-        directed_ok = time.monotonic() - ag.last_social_ts > 14.0
+        max_inflight = int(self.settings.bots_social_max_inflight)
+        if len(self._social_futures) >= max_inflight:
+            return
+
+        cooldown_ok = now_m - ag.last_social_ts > ag.next_social_interval
+        directed_ok = now_m - ag.last_social_ts > 20.0
         cand, key = select_social_candidate(
-            self.feed.snapshot(limit=120),
+            self.feed.snapshot(limit=150),
             ag.bot_id,
             gs.position,
             ag.handled_social_keys,
             cooldown_ok,
             directed_ok,
-            time.time(),
+            now_w,
         )
 
-        context_user = ""
-        meta: dict[str, str] = {"to_id": "", "to_name": ""}
+        # Gate token budget before mutating relationship state for initiative messages.
+        if cand is None and self._social_tokens < 1.0:
+            return
+
+        decision: dict[str, Any] | None = None
+        to_id = ""
+        to_name = ""
+        book_target = ""
+        context_extra = ""
+        speaker_text = ""
+
         if cand is not None and key:
-            sender = str(cand.get("bot_name", "survivor"))
-            meta = {"to_id": str(cand.get("bot_id", "")), "to_name": sender}
-            sit = (
-                f"Your health is {gs.health:.0f}, holding {gs.hands_item or 'nothing'}, "
-                f"carrying {', '.join(gs.inventory[:6]) or 'nothing extra'}."
+            sender_id = str(cand.get("bot_id", ""))
+            if self._is_human_tag(sender_id):
+                sender_label = self._resolve_label(sender_id)
+            else:
+                sender_label = str(cand.get("bot_name", sender_id))
+            to_id = sender_id
+            to_name = sender_label
+            book_target = sender_id
+            speaker_text = str(cand.get("text", ""))
+            ag.book.note_seen(sender_id, sender_label, now_w)
+            ag.book.record_turn(sender_id, sender_label, speaker_text, now_w)
+            ag.handled_social_keys.add(key)
+            is_human = self._is_human_tag(sender_id)
+            decision = evaluate_negotiation(
+                ag.book,
+                sender_id,
+                sender_label,
+                speaker_text,
+                gs.inventory,
+                now_w,
+                proposal_type=str(cand.get("proposal_type", "")),
+                proposal_item=str(cand.get("proposal_item", "")),
+                ack_type=str(cand.get("ack_type", "")),
+                ack_item=str(cand.get("ack_item", "")),
+                is_human=is_human,
             )
-            context_user = f"{sit}\n{sender} said nearby: {cand.get('text', '')!r}"
+            if decision.get("apply_pact_now"):
+                trade_item = str(decision.get("trade_item", ""))
+                self._queue_trade_drop(ag, trade_item, sender_id, now_w)
         elif cooldown_ok:
             players = [
-                (d, s) for d, s in parse_nearby_players(list(gs.nearby_targets or [])) if d <= 38.0
+                (d, tag)
+                for d, tag in parse_nearby_players(list(gs.nearby_targets or []))
+                if d <= 35.0 and tag != "Player" and (not self._is_human_tag(tag) or d <= 25.0)
             ]
-            if players:
-                dist, _ = players[0]
-                pname = self._guess_peer_name(ag.bot_id, gs.position, dist)
-                sit = (
-                    f"Your health is {gs.health:.0f}, holding {gs.hands_item or 'nothing'}, "
-                    f"carrying {', '.join(gs.inventory[:6]) or 'nothing extra'}."
-                )
-                context_user = (
-                    f"{sit}\nYou spot {pname} about {dist:.0f} meters away. "
-                    "Greet them briefly or offer to trade supplies."
-                )
+            if not players:
+                return
+            dist, tag = players[0]
+            to_id = tag
+            to_name = self._resolve_label(tag)
+            book_target = tag
+            ag.book.note_seen(tag, to_name, now_w)
+            decision = evaluate_negotiation(
+                ag.book, tag, to_name, "", gs.inventory, now_w, is_human=False, initiative=True
+            )
+            context_extra = f"You are within sight of {to_name} about {dist:.0f} meters away."
         else:
             return
 
+        dec_kind = decision["decision"]
+        is_terminal_ack = dec_kind.startswith("confirmed_") or dec_kind == "proposal_declined"
+        label_target = to_name
+        trust_val = decision.get("trust", 12.0)
+        pact_now = ag.book.active_pact(book_target, now_w) or "none"
+        trade_item_txt = str(decision.get("trade_item", "") or "supplies")
+        prop_item_txt = str(decision.get("proposal_item", "") or "supplies")
+        briefs = {
+            "accept_alliance": (
+                f"You just agreed to ally with {label_target}. Say you will stick "
+                "together and share supplies."
+            ),
+            "confirmed_alliance": f"{label_target} agreed to ally. Confirm it briefly.",
+            "propose_alliance": f"Propose an alliance to {label_target}: travel together.",
+            "refresh_alliance": f"Brief check-in with your ally {label_target} on next steps.",
+            "accept_non_aggression": f"You agreed to a truce with {label_target}. Reassure them.",
+            "confirmed_non_aggression": f"{label_target} accepted your truce. Acknowledge peace.",
+            "propose_non_aggression": f"Offer a peaceful truce to {label_target}: no fighting.",
+            "accept_trade": (
+                f"You dropped {trade_item_txt} for {label_target} in a trade. "
+                "Tell them to grab it and what you hope for."
+            ),
+            "confirmed_trade": f"{label_target} accepted your trade. Confirm briefly.",
+            "propose_trade": f"Offer {prop_item_txt} to trade with {label_target}.",
+            "decline_alliance": f"Tell {label_target} kindly you are not ready to ally yet.",
+            "decline_trade": "Politely decline trading: you have nothing spare now.",
+            "proposal_declined": f"{label_target} declined. Accept gracefully and stay friendly.",
+            "chat": f"Reply naturally to {label_target}. Mention supplies or plans.",
+        }
+        brief = briefs.get(dec_kind, f"Respond naturally to {label_target}.")
+        history = ag.book.history_text(book_target, limit=6)
+        ctx = context_extra or f"They just said: {speaker_text!r}"
+        user_prompt = (
+            f"Decision to express: {brief}\n"
+            f"Trust toward {label_target}: {trust_val:.0f}/100. Active pact: {pact_now}.\n"
+            f"Situation: {ctx}\n"
+            f"Recent conversation:\n{history}\n"
+            "Write only your 1-2 short sentences (at most 22 words total)."
+        )
 
-        max_inflight = int(self.settings.bots_social_max_inflight)
-        if cand is not None and key and str(cand.get("to_id", "")) == ag.bot_id:
-            if len(self._social_futures) >= max_inflight * 2:
-                return
-        elif self._social_tokens < 1.0 or len(self._social_futures) >= max_inflight:
-            return
-
-        if context_user:
-            ag.handled_social_keys.add(key)
-            if len(ag.handled_social_keys) > 500:
-                ag.handled_social_keys = set(list(ag.handled_social_keys)[-250:])
-            ag.next_social_interval = self.settings.bots_social_cooldown_s + random.uniform(0, 20)
-            self._social_tokens = max(0.0, self._social_tokens - 1.0)
-            ag.social_future = self.exec_pool.submit(
-                self.planner._call, ag.social_system, context_user, 85
-            )
-            ag.social_meta = meta
-            ag.social_queued_at = now_m
+        ag.next_social_interval = self.settings.bots_social_cooldown_s + random.uniform(0, 18)
+        ag.social_meta = {
+            "to_id": to_id,
+            "to_name": to_name,
+            "book_target": book_target,
+            "proposal_type": decision.get("proposal_type", ""),
+            "proposal_item": decision.get("proposal_item", ""),
+            "ack_type": decision.get("ack_type", ""),
+            "ack_item": decision.get("trade_item", ""),
+            "kind": "ack_note" if is_terminal_ack else "say",
+        }
+        ag.social_future = self.exec_pool.submit(
+            self.planner._call, ag.social_system, user_prompt, 85
+        )
+        ag.social_queued_at = now_m
+        if ag.book.dirty:
+            ag.book.save()
+            ag.last_book_save = now_m
 
     def run(self) -> None:
         self.admin.start()
@@ -682,11 +998,21 @@ class BotSupervisor:
                 batch = self._read_batch_state()
                 self._update_sim_telemetry(batch)
                 parsed = parse_batch_agents(batch) if batch else []
+                for p in parsed:
+                    gs_p: GameState = p["gs"]
+                    if gs_p.connected:
+                        self._pos_by_id[p["id"]] = gs_p.position
+                        self._label_by_id[p["id"]] = p["name"]
                 self._sync_agents(parsed)
+                self._read_human_inbox()
+                self._poll_frost_bridge()
 
                 # Ack pending commands from server lastSeq telemetry.
                 now_m = time.monotonic()
                 for p in parsed:
+                    cpq = self._pending_chat.get(p["id"])
+                    if cpq is not None and int(p.get("chat_seq", 0)) >= cpq[0]:
+                        self._pending_chat.pop(p["id"], None)
                     ag = self.agents.get(p["id"])
                     if ag is None:
                         continue
@@ -698,7 +1024,24 @@ class BotSupervisor:
                     if not gs.connected or gs.health <= 0:
                         mode = "waiting_respawn_or_boot"
                     else:
+                        ally_id = ag.book.active_alliance_partner(time.time())
+                        ally_pos = self._pos_by_id.get(ally_id) if ally_id else None
+                        prev_reason = ag.policy_last_reason
                         mode = self._tick_agent_policy(ag, gs)
+                        pm = pact_move_action(gs, ally_pos, follow_dist_m=16.0)
+                        if (
+                            pm is not None
+                            and pm.get("action") == "move"
+                            and prev_reason
+                            not in (
+                                "heal_bleed",
+                                "drink",
+                                "eat",
+                                "defend_zombie",
+                            )
+                        ):
+                            self._queue_action(ag, pm)
+                            mode = f"ally_follow:{ag.book.get(ally_id).label}"
                     ag.mode = mode
                     ag.status = {
                         "bot_id": ag.bot_id,
@@ -711,6 +1054,7 @@ class BotSupervisor:
                         "water": round(gs.water, 1),
                         "position": [round(v, 1) for v in gs.position],
                         "hands_item": gs.hands_item,
+                        "inventory": list(gs.inventory[:20]),
                         "zombies_killed": gs.zombies_killed,
                         "nearby_targets": list(gs.nearby_targets or [])[:8],
                         "last_action_result": gs.last_action_result,
@@ -721,6 +1065,7 @@ class BotSupervisor:
                         self._tick_social_for_agent(ag, gs)
 
                 write_json_atomic(self.batch_cmd_path, build_batch_cmd(self._pending))
+                write_json_atomic(self.chat_out_path, build_chat_out_batch(self._pending_chat))
 
                 if time.time() - self._last_metrics_ts >= 5.0:
                     self._last_metrics_ts = time.time()

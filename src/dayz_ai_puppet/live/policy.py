@@ -94,16 +94,17 @@ def parse_nearby_threats(gs: Any) -> list[dict[str, Any]]:
             )
     for s in getattr(gs, "nearby_targets", None) or []:
         m = re.match(
-            r"^(Zombie|Player)\s*\((\d+(?:\.\d+)?)m\s+([A-Z]{1,2})\)$",
+            r"^(Zombie|Player)(?::([^\s()]+))?\s*\((\d+(?:\.\d+)?)m\s+([A-Z]{1,2})\)$",
             str(s).strip(),
             re.I,
         )
-        if m and m.group(3).upper() in COMPASS_BEARINGS:
+        if m and m.group(4).upper() in COMPASS_BEARINGS:
             out.append(
                 {
                     "type": m.group(1).capitalize(),
-                    "distance": float(m.group(2)),
-                    "bearing": COMPASS_BEARINGS[m.group(3).upper()],
+                    "distance": float(m.group(3)),
+                    "bearing": COMPASS_BEARINGS[m.group(4).upper()],
+                    "tag": m.group(2) or "",
                 }
             )
     return out

@@ -544,8 +544,9 @@ class AIServerBot : AIPlayerManager
             if (tCount >= 8 || !obj || obj == m_AIPlayer)
                 continue;
             string label = "";
-            if (PlayerBase.Cast(obj))
-                label = "Player";
+            PlayerBase pbObj = PlayerBase.Cast(obj);
+            if (pbObj)
+                label = "Player:" + AIServerBots.GetInstance().TagForHumanOrBotEntity(pbObj);
             else if (IsInfectedObject(obj))
                 label = "Zombie";
             else

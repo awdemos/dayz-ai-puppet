@@ -145,3 +145,7 @@ incoming audio from DayZ's output monitor in background threads. See `live_runti
 ## Scaled bot monitoring
 
 `curl -s http://127.0.0.1:8766/status` includes `sim_rate` (1.0 = server real-time), `server_move_ticks_per_s` (~4.0 nominal), `llm_pool` per-endpoint latency/failure stats, and `pending_cmds`. Time series: `$profile:DayZAIPuppet/bots/metrics.jsonl`. LLM pool failover endpoints configured with `PLANNER_EXTRA_BASE_URLS` (comma-separated base URLs).
+
+### Testing human negotiation with bots
+
+`curl -s -X POST http://127.0.0.1:8766/human_say -H 'Content-Type: application/json' -d '{"text":"Ember, want to form an alliance and stick together?","from":"Drew","to_bot":"Ember"}'` then watch `curl -s http://127.0.0.1:8766/status` for `relationships`, `active_alliance`, and `social` replies (also delivered to in-game chat via ChatMP for the matching human identity when connected). Or type in game chat (`Enter`) within 90m of bots.
