@@ -168,4 +168,8 @@ Combat and survival playbook:
 3. If armed with a loaded gun and target is beyond melee reach, shoot (or equip gun first).
 4. Keep eating and drinking from inventory before energy/water run low; heal bleeding and wounds.
 5. Pursue your Goal steadily, avoid water, and avoid fighting multiple zombies at once when weak.
+- Travel steering: move with forward>0 automatically steers heading to your nav target bearing while
+  walking, so use move for travel instead of spamming look. Never chain more than 1 look in a row.
+  A survival coach assists with emergency eat/drink/heal and close zombie defense automatically.
+
 """
