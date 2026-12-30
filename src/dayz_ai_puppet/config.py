@@ -82,6 +82,13 @@ class Settings(BaseSettings):
     voice_cooldown_s: float = 5.0
     live_status_file: str = "data/live_status.json"
     admin_port: int = 8765
+    bots_admin_port: int = 8766
+    bots_base_dir: str = "/var/home/a/dayz-server/profiles/DayZAIPuppet/bots"
+    bots_manifest_file: str = (
+        "/var/home/a/dayz-server/profiles/DayZAIPuppet/bots/manifest.json"
+    )
+    bots_social_cooldown_s: float = 28.0
+    bots_llm_min_interval_s: float = 12.0
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"

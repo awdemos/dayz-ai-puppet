@@ -127,8 +127,11 @@ class PolicyDecision:
 
 
 class WaypointDirector:
-    def __init__(self, navigator: GPSNavigator | None = None) -> None:
+    def __init__(
+        self, navigator: GPSNavigator | None = None, rank_offset: int = 0
+    ) -> None:
         self.navigator = navigator or GPSNavigator()
+        self._rank_offset = max(0, int(rank_offset))
         self._recent_names: deque[str] = deque(maxlen=10)
         self._current: Landmark | None = None
 
@@ -147,7 +150,8 @@ class WaypointDirector:
             if 120.0 <= d <= 3200.0 and lm.name not in self._recent_names:
                 candidates.append((d, lm))
         candidates.sort(key=lambda t: t[0])
-        chosen = candidates[0][1] if candidates else self._current
+        pick = min(self._rank_offset, max(0, len(candidates) - 1)) if candidates else 0
+        chosen = candidates[pick][1] if candidates else self._current
         if chosen is None:
             chosen = self.navigator.landmarks[0]
         self._current = chosen
