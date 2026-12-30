@@ -108,7 +108,13 @@ class DayZAgent:
 
         state_text = "No game state available."
         if game_state:
-            state_text = format_game_state(
+            goal = game_state.get("agent_goal", "")
+            extra = game_state.get("agent_prompt", "")
+            if goal:
+                state_text += f"Goal: {goal}\n"
+            if extra:
+                state_text += f"Custom instructions: {extra}\n"
+            state_text += format_game_state(
                 health=game_state.get("health", 100),
                 blood=game_state.get("blood", 5000),
                 energy=game_state.get("energy", 100),
@@ -121,19 +127,26 @@ class DayZAgent:
                 time_of_day=game_state.get("time_of_day", ""),
                 temperature=game_state.get("temperature", 36.0),
             )
+            state_text += (
+                f"\nTelemetry: ground_height={game_state.get('ground_height', 0):.2f}m, "
+                f"terrain_ahead_20={game_state.get('terrain_ahead_20', 50):.2f}m, "
+                f"water_ahead={game_state.get('water_ahead', False)}, "
+                f"moved_since_last={game_state.get('moved_since_last_m', 0):.2f}m"
+            )
+            if game_state.get("nav_target_name"):
+                state_text += (
+                    f", nav_target={game_state['nav_target_name']}, "
+                    f"nav_bearing={game_state.get('nav_bearing_deg', 0):.0f} deg, "
+                    f"nav_distance={game_state.get('nav_distance_m', 0):.0f}m, "
+                    f"heading_error={game_state.get('heading_error_deg', 0):.1f} deg"
+                )
 
         recent_lines = []
         for m in list(self.short_term_memory)[-3:]:
             recent_lines.append(f"- {m['content'][:240]}")
-        if game_state and game_state.get("nav_target_name"):
-            state_text += (
-                f"\nNavigation goal: reach {game_state['nav_target_name']}, "
-                f"{game_state.get('nav_distance_m', '?')}m away, "
-                f"heading error {game_state.get('heading_error_deg', 0)} deg (positive = right)."
-            )
         if recent_lines:
             state_text += "\nRecent decisions:\n" + "\n".join(recent_lines)
-        state_text += "\nDecide the next survival action now. JSON only."
+        state_text += "\nDecide the next action toward your goal now. JSON only."
 
         messages: list[MessageParam] = [
             ChatCompletionSystemMessageParam(role="system", content=system_prompt),
