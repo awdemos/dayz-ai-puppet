@@ -28,6 +28,7 @@ class AIBotsBatchState
     ref array<float> moveRemaining = new array<float>();
     ref array<int> zombiesKilled = new array<int>();
     ref array<int> lastSeq = new array<int>();
+    ref array<int> chatSeqs = new array<int>();
     ref array<int> trackedAlive = new array<int>();
     ref array<float> trackedDist = new array<float>();
     ref array<float> recentDamage = new array<float>();
@@ -37,4 +38,22 @@ class AIBotsBatchState
     ref array<string> nearbyTargets = new array<string>();
     ref array<string> nearbyItems = new array<string>();
     ref array<string> inventory = new array<string>();
+}
+
+class AIChatOutBatch
+{
+    ref array<string> botIds = new array<string>();
+    ref array<string> toIds = new array<string>();
+    ref array<string> texts = new array<string>();
+    ref array<int> seqs = new array<int>();
+}
+
+class AIHumanInbox
+{
+    ref array<int> seqs = new array<int>();
+    ref array<string> senders = new array<string>();
+    ref array<string> names = new array<string>();
+    ref array<string> texts = new array<string>();
+    ref array<float> xs = new array<float>();
+    ref array<float> zs = new array<float>();
 }

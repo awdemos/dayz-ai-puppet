@@ -13,6 +13,7 @@ from dayz_ai_puppet.bots.runtime import (
 from dayz_ai_puppet.config import Settings
 from dayz_ai_puppet.live.planner import LivePlanner
 from dayz_ai_puppet.live.policy import WaypointDirector
+from dayz_ai_puppet.server.state_client import GameState
 
 
 def _settings(**kw) -> Settings:
@@ -171,8 +172,7 @@ def test_live_planner_multi_pool_failover_and_round_robin(monkeypatch):
     bad_client2.chat.completions.create.reset_mock()
     p._call("sys", "user2", 50)
     called_any = (
-        bad_client2.chat.completions.create.called
-        or good_client.chat.completions.create.called
+        bad_client2.chat.completions.create.called or good_client.chat.completions.create.called
     )
     assert called_any
 
@@ -252,3 +252,96 @@ def test_planner_circuit_breaker_skips_failing_endpoint(monkeypatch):
     p._call("s", "u3", 10)
     assert not p.client.chat.completions.create.called
     assert p.endpoint_stats["http://extra/v1"]["ok"] >= 2
+
+
+def test_negotiation_book_persistence_and_pact_expiry(tmp_path):
+    import time
+
+    from dayz_ai_puppet.bots.negotiation import RelationshipBook
+
+    t0 = time.time()
+    p = tmp_path / "rels.json"
+    b = RelationshipBook(p)
+    b.add_trust("bot2", 25.0)
+    b.form_pact("bot2", "alliance", t0, 600.0)
+    b.record_turn("bot2", "Breeze", "We should stick together", t0)
+    b.save()
+    b2 = RelationshipBook(p)
+    assert b2.active_pact("bot2", t0 + 100.0) == "alliance"
+    assert b2.get("bot2").trust >= 35.0
+    assert b2.active_pact("bot2", t0 + 9999.0) == ""
+    assert "Breeze" in b2.history_text("bot2")
+
+
+def test_negotiation_bot_proposal_ack_handshake_is_symmetric():
+    from dayz_ai_puppet.bots.negotiation import RelationshipBook, evaluate_negotiation
+
+    now = 2000.0
+    book_a = RelationshipBook()
+    book_b = RelationshipBook()
+    # Initial trust 12 is below alliance threshold 18 for direct unsolicited request.
+    init = evaluate_negotiation(
+        book_a, "bot2", "Breeze", "", ["Pear", "Pear"], now, initiative=True
+    )
+    assert init["decision"] in ("propose_alliance", "propose_trade", "propose_non_aggression")
+    # B receives alliance proposal directly with trust boosted to 20 -> accepts and forms pact on B.
+    book_b.add_trust("bot1", 10.0)
+    rb = evaluate_negotiation(
+        book_b, "bot1", "Ember", "want to ally?", [], now, proposal_type="alliance"
+    )
+    assert rb["decision"] == "accept_alliance"
+    assert rb["ack_type"] == "accept_alliance"
+    assert book_b.active_pact("bot1", now) == "alliance"
+    # A receives B's ack -> A forms the matching pact.
+    ra = evaluate_negotiation(
+        book_a, "bot2", "Breeze", "yes allies", [], now, ack_type=rb["ack_type"]
+    )
+    assert ra["decision"] == "confirmed_alliance"
+    assert book_a.active_pact("bot2", now) == "alliance"
+    assert not ra["proposal_type"] and not ra["ack_type"]  # handshake terminates
+
+
+def test_negotiation_trade_selects_spare_item_and_human_alliance():
+    from dayz_ai_puppet.bots.negotiation import RelationshipBook, evaluate_negotiation
+
+    book = RelationshipBook()
+    now = 3000.0
+    inv = ["KitchenKnife", "SodaCan_Cola", "SodaCan_Cola", "BandageDressing"]
+    # Bot proposal for trade accepted -> trade item chosen and drop flagged once on acceptor.
+    r = evaluate_negotiation(book, "bot2", "Breeze", "trade?", inv, now, proposal_type="trade")
+    assert r["decision"] == "accept_trade" and r["trade_item"] == "SodaCan_Cola"
+    assert r["apply_pact_now"] is True and r["trade_item"]
+
+    # Human asks for alliance with positive trust -> pact formed immediately with human tag.
+    h = evaluate_negotiation(
+        book,
+        "human_123",
+        "Survivor",
+        "Hey, want to form an alliance and team up?",
+        inv,
+        now,
+        is_human=True,
+    )
+    assert h["decision"] == "accept_alliance"
+    assert book.active_pact("human_123", now) == "alliance"
+
+    # Bot offer followed by human affirmative -> human accepts pending offer.
+    book.get("human_9").pending_offer_type = "trade"
+    h2 = evaluate_negotiation(book, "human_9", "Sam", "yes deal", inv, now, is_human=True)
+    assert h2["decision"] == "accept_trade" and h2["trade_item"]
+
+
+def test_pact_move_action_and_tagged_nearby_players():
+    from dayz_ai_puppet.bots.negotiation import pact_move_action
+
+    gs = GameState(connected=True, position=(1000.0, 6.0, 1000.0), move_remaining=0.0)
+    far = (1000.0, 6.0, 1080.0)  # 80m due north (bearing 0)
+    m = pact_move_action(gs, far)
+    assert m["action"] == "move"
+    assert abs(m["params"]["heading_bearing"] - 0.0) < 0.5 or m["params"]["heading_bearing"] > 359
+    assert pact_move_action(gs, (1000.0, 6.0, 1008.0)) is None
+
+    assert parse_nearby_players(["Player:bot2 (12m NE)", "Player (20m W)"]) == [
+        (12.0, "bot2"),
+        (20.0, "Player"),
+    ]

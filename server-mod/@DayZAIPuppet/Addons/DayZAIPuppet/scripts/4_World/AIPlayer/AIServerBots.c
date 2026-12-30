@@ -27,6 +27,15 @@ class AIServerBots
     protected ref Timer m_MoveTimer;
     protected ref Timer m_StateTimer;
     protected int m_MoveTicks = 0;
+    protected ref map<string, int> m_BotLastChatSeq = new map<string, int>();
+    protected ref map<string, float> m_BotLastChatMs = new map<string, float>();
+    protected int m_HumanInboxSeq = 0;
+    protected ref array<int> m_HumanSeqs = new array<int>();
+    protected ref array<string> m_HumanSenders = new array<string>();
+    protected ref array<string> m_HumanNames = new array<string>();
+    protected ref array<string> m_HumanTexts = new array<string>();
+    protected ref array<float> m_HumanXs = new array<float>();
+    protected ref array<float> m_HumanZs = new array<float>();
 
     protected ref array<string> m_CellKeys = new array<string>();
     protected ref array<float> m_CellTimes = new array<float>();
@@ -182,6 +191,7 @@ class AIServerBots
                     m_Bots.Get(idx).ApplyBatchCommand(batch, i);
             }
         }
+        DeliverChatOut();
     }
 
     array<Object> GetSpatialObjects(vector pos)
@@ -220,6 +230,155 @@ class AIServerBots
         return objs;
     }
 
+    string TagForHumanOrBotEntity(PlayerBase pb)
+    {
+        if (!pb)
+            return "human_unknown";
+        for (int i = 0; i < m_Bots.Count(); i++)
+        {
+            if (m_Bots.Get(i).GetBotEntity() == pb)
+                return m_Ids.Get(i);
+        }
+        if (pb == AIPlayerManager.GetInstance().GetAIPlayer())
+            return "Frost";
+        PlayerIdentity id = pb.GetIdentity();
+        if (id)
+        {
+            string plain = id.GetPlainId();
+            if (plain != "")
+                return "human_" + plain;
+        }
+        return "human_unknown";
+    }
+
+    void DeliverChatOut()
+    {
+        string path = "$profile:DayZAIPuppet/bots/chat_out.json";
+        if (!FileExist(path))
+            return;
+        AIChatOutBatch cb = new AIChatOutBatch();
+        JsonFileLoader<AIChatOutBatch>.JsonLoadFile(path, cb);
+        int n = cb.botIds.Count();
+        if (cb.seqs.Count() < n)
+            n = cb.seqs.Count();
+        if (cb.texts.Count() < n)
+            n = cb.texts.Count();
+        if (n == 0)
+            return;
+
+        array<Man> players = new array<Man>();
+        GetGame().GetPlayers(players);
+        float nowMs = GetGame().GetTime();
+
+        for (int i = 0; i < n; i++)
+        {
+            string bid = cb.botIds.Get(i);
+            if (!m_IdToIndex.Contains(bid))
+                continue;
+            int idx = m_IdToIndex.Get(bid);
+            if (idx < 0 || idx >= m_Bots.Count())
+                continue;
+            int lastC = 0;
+            if (m_BotLastChatSeq.Contains(bid))
+                lastC = m_BotLastChatSeq.Get(bid);
+            int seq = cb.seqs.Get(i);
+            if (seq <= lastC)
+                continue;
+            if (m_BotLastChatSeq.Contains(bid))
+                m_BotLastChatSeq.Set(bid, seq);
+            else
+                m_BotLastChatSeq.Insert(bid, seq);
+
+            AIServerBot bot = m_Bots.Get(idx);
+            string line = bot.GetBotName() + ": " + cb.texts.Get(i);
+            if (line.Length() > 170)
+                line = line.Substring(0, 170);
+
+            string toId = "";
+            if (i < cb.toIds.Count())
+                toId = cb.toIds.Get(i);
+
+            PlayerBase bpb = bot.GetBotEntity();
+            if (toId != "")
+            {
+                for (int p = 0; p < players.Count(); p++)
+                {
+                    PlayerBase hp = PlayerBase.Cast(players.Get(p));
+                    if (!hp || !hp.GetIdentity())
+                        continue;
+                    if (TagForHumanOrBotEntity(hp) == toId)
+                        GetGame().ChatMP(hp, line, "colorFriendly");
+                }
+            }
+            else if (bpb)
+            {
+                float lastMs = 0.0;
+                if (m_BotLastChatMs.Contains(bid))
+                    lastMs = m_BotLastChatMs.Get(bid);
+                if (nowMs - lastMs >= 6000.0)
+                {
+                    vector bpos = bpb.GetPosition();
+                    int sent = 0;
+                    for (int p2 = 0; p2 < players.Count(); p2++)
+                    {
+                        PlayerBase hp2 = PlayerBase.Cast(players.Get(p2));
+                        if (!hp2 || !hp2.GetIdentity())
+                            continue;
+                        vector hpos = hp2.GetPosition();
+                        float dx = hpos[0] - bpos[0];
+                        float dz = hpos[2] - bpos[2];
+                        if (Math.Sqrt(dx * dx + dz * dz) <= 100.0)
+                        {
+                            GetGame().ChatMP(hp2, line, "colorFriendly");
+                            sent++;
+                        }
+                    }
+                    if (sent > 0)
+                    {
+                        if (m_BotLastChatMs.Contains(bid))
+                            m_BotLastChatMs.Set(bid, nowMs);
+                        else
+                            m_BotLastChatMs.Insert(bid, nowMs);
+                    }
+                }
+            }
+        }
+    }
+
+    void SubmitHumanChat(string senderTag, string senderName, string text, vector pos)
+    {
+        if (text == "")
+            return;
+        m_HumanInboxSeq++;
+        m_HumanSeqs.Insert(m_HumanInboxSeq);
+        m_HumanSenders.Insert(senderTag);
+        m_HumanNames.Insert(senderName);
+        if (text.Length() > 180)
+            m_HumanTexts.Insert(text.Substring(0, 180));
+        else
+            m_HumanTexts.Insert(text);
+        m_HumanXs.Insert(pos[0]);
+        m_HumanZs.Insert(pos[2]);
+        while (m_HumanSeqs.Count() > 25)
+        {
+            m_HumanSeqs.Remove(0);
+            m_HumanSenders.Remove(0);
+            m_HumanNames.Remove(0);
+            m_HumanTexts.Remove(0);
+            m_HumanXs.Remove(0);
+            m_HumanZs.Remove(0);
+        }
+        AIHumanInbox inbox = new AIHumanInbox();
+        inbox.seqs = m_HumanSeqs;
+        inbox.senders = m_HumanSenders;
+        inbox.names = m_HumanNames;
+        inbox.texts = m_HumanTexts;
+        inbox.xs = m_HumanXs;
+        inbox.zs = m_HumanZs;
+        JsonFileLoader<AIHumanInbox>.JsonSaveFile("$profile:DayZAIPuppet/human_inbox.json", inbox);
+        Print("[DayZAIPuppet] Human chat from " + senderName + " (" + senderTag + "): " + text);
+    }
+
     void ExportBatchState()
     {
         AIBotsBatchState batch = new AIBotsBatchState();
@@ -232,6 +391,10 @@ class AIServerBots
 
             batch.ids.Insert(m_Ids.Get(i));
             batch.names.Insert(m_Names.Get(i));
+            int lastChatSeq = 0;
+            if (m_BotLastChatSeq.Contains(m_Ids.Get(i)))
+                lastChatSeq = m_BotLastChatSeq.Get(m_Ids.Get(i));
+            batch.chatSeqs.Insert(lastChatSeq);
             if (!p)
             {
                 batch.connected.Insert(0);

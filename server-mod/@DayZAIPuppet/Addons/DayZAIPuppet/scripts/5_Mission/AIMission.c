@@ -54,6 +54,35 @@ modded class MissionServer
         }
     }
 
+    override void OnEvent(EventType eventTypeId, Param params)
+    {
+        super.OnEvent(eventTypeId, params);
+        if (eventTypeId == ChatMessageEventTypeID)
+        {
+            ChatMessageEventParams cp;
+            if (Class.CastTo(cp, params) && cp.param3 != "")
+            {
+                array<Man> players = new array<Man>();
+                GetGame().GetPlayers(players);
+                for (int i = 0; i < players.Count(); i++)
+                {
+                    PlayerBase pb = PlayerBase.Cast(players.Get(i));
+                    if (!pb || !pb.GetIdentity())
+                        continue;
+                    string nm = pb.GetIdentity().GetPlainName();
+                    if (nm == "")
+                        nm = pb.GetIdentity().GetName();
+                    if (nm == cp.param2 || pb.GetIdentity().GetName() == cp.param2)
+                    {
+                        string tag = AIServerBots.GetInstance().TagForHumanOrBotEntity(pb);
+                        AIServerBots.GetInstance().SubmitHumanChat(tag, nm, cp.param3, pb.GetPosition());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     override void OnClientPrepareEvent(PlayerIdentity identity, out bool useDB, out vector pos, out float yaw, out int preloadTimeout)
     {
         super.OnClientPrepareEvent(identity, useDB, pos, yaw, preloadTimeout);
