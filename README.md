@@ -304,3 +304,67 @@ success lessons via `ExperienceMemory.record_success`, sidestep repeated water/s
 cleanly after the last stage (`CURRICULUM_STOP_ON_COMPLETE=true`). Dead puppets skip LLM calls and file
 state older than `SERVER_STATE_MAX_AGE_S` (default 15s) is treated as disconnected. See
 `docs/ADMIN_GUIDE.md` for the full stage schema and example JSON.
+
+## Linux Live Survival and Voice Runtime (`dayz_ai_puppet.live`)
+
+For continuous unattended DayZ play on Linux with a native local server and the mod JSON bridge, use the
+refactored live runtime instead of the screenshot/Vision loop:
+
+```bash
+python -m dayz_ai_puppet.live            # runs until stopped (no demo exit)
+python -m dayz_ai_puppet.live --duration 120   # optional bounded test run
+```
+
+Architecture (`src/dayz_ai_puppet/live/`):
+- `supervisor.py` (`LiveRuntime`): keeps the local `DayZServer` and Proton DayZ client connected, places
+  and focuses the DayZ window, and runs a 1.5s tick loop. The strategic LLM (`LivePlanner` on Mac Studio
+  via `PLANNER_BASE_URL`) runs in a single-flight background thread so movement and reflexes never block
+  waiting for the model. Handles death (Escape to open death menu, then click RESPAWN), main-menu kick
+  warning dialogs (pixel-verified red OK button, then PLAY), stale Wine process cleanup, `cache_lock`
+  cleanup, and frozen DayZ client detection (unchanged rendered frames for >28s while disconnected
+  trigger a clean kill and relaunch).
+- `policy.py` (`SurvivalPolicy`, `WaypointDirector`): deterministic priority arbiter for bleeding/low
+  blood healing (`blood < 4400` or `bleeding` or `health < 65` with bandages/med), eating/drinking, close
+  zombie defense within 7m, tracked training zombie pursuit, nearby loot, waypoint travel, and stuck
+  escape steering (offsets from the last failed bearing). Junk car parts and items that recently failed
+  loot transfer are skipped. Threats are read from flat `nearby_targets` strings (`"Zombie (4m NE)"`)
+  exported by the server mod, with fallback to `nearby_entities` dicts.
+- `bridge.py` (`ServerBridge`): single-writer atomic `command.json` writer with 32-bit-safe incrementing
+  `seq`, `last_seq` and `move_remaining` telemetry from `state.json`.
+- `voice.py` (`VoiceSystem`), `dialogue.py`, `planner.py` (`reply_speech`): full duplex voice loop:
+  - Piper TTS runs in a persistent worker (`VOICE_TTS_PYTHON`, default Piper venv python).
+  - Speech plays via `paplay` into a PipeWire null sink (`dayz_ai_voice_sink`) and is routed to DayZ's
+    microphone through a `module-remap-source` (`dayz_ai_voice_src`, master `<sink>.monitor`). DayZ's
+    Pulse `source-output` (`application.name = "DayZ"`) is moved to `dayz_ai_voice_src` every 20s.
+  - Push-to-talk holds `VOICE_PTT_KEY` (default `o`, bound to `UAVoiceOverNet` as `kO` in
+    `steamuser.dayz_preset_User.xml`) via XTEST (`xdotool keydown`/`keyup`) on the focused DayZ window.
+  - Incoming audio is captured from the DayZ audio sink monitor via `parec`, segmented by energy VAD
+    (min 1.2s speech, adaptive threshold), and transcribed by a persistent CPU Whisper worker
+    (`/usr/bin/python3`, `VOICE_WHISPER_MODEL=tiny`). Hallucination filters drop repeated phrases, high
+    compression-ratio text, and common music/caption boilerplate. Ambient capture replies are rate
+    limited and yield to priority speech, and the puppet keeps moving while talking.
+  - `LivePlanner.reply_speech` generates a 1-2 sentence in-character reply as survivor Frost, which is
+    spoken over TTS with PTT.
+
+### Loopback admin HTTP API (`127.0.0.1:8765`, `ADMIN_PORT`)
+
+- `GET /status`: live state (connection, health, energy, position, mode, policy reason, voice
+  `speaking`, `mic_routed`, `speak_count`, `stt_count`, `last_heard`, `last_spoken`, `errors`).
+- `POST /speak` with `{"text": "..."}` (direct line) or `{"prompt": "..."}` (LLM-generated line): queue
+  an in-game voice transmission.
+- `POST /test_player_voice` with `{"text": "..."}`: synthesizes a simulated player question in a second
+  Piper voice (`en_US-joe-medium`) and feeds it through the real Whisper -> LLM -> Piper -> DayZ mic loop.
+
+### Headless Xvfb + Flatpak Steam setup (no physical monitor attached)
+
+On XWayland with 0 RandR monitors, Proton WPF `DayZLauncher.exe` crashes in DPI monitor lookup and Steam
+CEF fails. Use a native Fedora `Xvfb` binary on `:99` (never Builder's bundled Xvfb, which lacks GLX, and
+never Weston headless XWayland, which dies via `-terminate` on last client disconnect):
+- Fedora 44 packages `xorg-x11-server-Xvfb` and `xorg-x11-server-common` extracted to
+  `/var/home/a/.local/opt/xvfb` run directly on host libs with GLX, XTEST, XFIXES, and 1 monitor.
+- User systemd units (all enabled): `xvfb-99.service` (`:99` 1920x1080x24 `-ac -noreset`), 
+  `steam-flatpak.service` (`DISPLAY=:99`, `WAYLAND_DISPLAY=`, `flatpak run --filesystem=/tmp/.X11-unix
+  com.valvesoftware.Steam -silent`), `dayz-ai-server.service` (`start-server.sh`), and
+  `dayz-ai-puppet.service` (`DISPLAY=:99`, `VOICE_INPUT_MODE=xtest`, `VOICE_PTT_KEY=o`,
+  `PLANNER_BASE_URL=http://192.168.2.9:8331/v1`). `LaunchOptions` for app 221100:
+  `PROTON_USE_XALIA=0 %command%`.
