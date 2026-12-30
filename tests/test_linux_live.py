@@ -262,3 +262,36 @@ class TestUInputDriver:
         assert types_codes[-1] == (0, 0, 0)
         drv.close()
         assert closed == [101, 102]
+
+
+class TestServerCommandBridge:
+    def test_move_look_stop_commands_written_atomically(self, tmp_path):
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        cmd_file = tmp_path / "command.json"
+        settings = Settings(server_command_file=str(cmd_file), kimi_api_key="x")
+        settings.reflex_enabled = False
+        with patch("dayz_ai_puppet.loop.DayZAgent") as mock_agent:
+            mock_agent.return_value = MagicMock()
+            loop = DayZAILoop(settings)
+
+        loop._execute_action(
+            Action(type=ActionType.MOVE, params={"forward": 1, "right": 0, "duration": 2.0})
+        )
+        data1 = json.loads(cmd_file.read_text())
+        assert data1["action"] == "move"
+        assert data1["distance"] == 7.0  # 1.0 * 2.0s * 3.5 m/s
+        assert data1["right"] == 0.0
+        assert data1["yaw_delta"] == 0.0
+
+        loop._execute_action(Action(type=ActionType.LOOK, params={"yaw": 200, "pitch": 0}))
+        data2 = json.loads(cmd_file.read_text())
+        assert data2["seq"] > data1["seq"]
+        assert data2["distance"] == 0.0
+        assert data2["yaw_delta"] == 50.0
+
+        loop._execute_action(Action(type=ActionType.STOP, params={}))
+        data3 = json.loads(cmd_file.read_text())
+        assert data3["action"] == "stop"
+        assert data3["seq"] > data2["seq"]
+        assert not list(tmp_path.glob("*.tmp"))

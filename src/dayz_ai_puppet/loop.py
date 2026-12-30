@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from dayz_ai_puppet.agent.actions import ActionType
@@ -46,6 +48,7 @@ class DayZAILoop:
         )
         self._running = False
         self._dead = False
+        self._cmd_seq = int(time.time() * 1000)
 
     def run(self) -> None:
         self._running = True
@@ -115,15 +118,56 @@ class DayZAILoop:
     def shutdown(self) -> None:
         self._running = False
         self.input_ctrl.emergency_stop()
+        if self.settings.server_command_file:
+            try:
+                self._send_server_command("stop")
+            except Exception:
+                log.debug("failed to write stop command on shutdown", exc_info=True)
         driver = getattr(self.input_ctrl, "_driver", None)
         if driver is not None and hasattr(driver, "close"):
             driver.close()
         self.server.close()
         log.info("DayZ AI Puppet stopped")
 
+    def _send_server_command(
+        self, action_name: str, distance: float = 0.0, right: float = 0.0, yaw_delta: float = 0.0
+    ) -> None:
+        self._cmd_seq += 1
+        payload = {
+            "seq": self._cmd_seq,
+            "action": action_name,
+            "distance": round(float(distance), 3),
+            "right": round(float(right), 3),
+            "yaw_delta": round(float(yaw_delta), 3),
+        }
+        path = Path(self.settings.server_command_file)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(path)
+
     def _execute_action(self, action: Any) -> None:
         atype = action.type
         p = action.params
+
+        if self.settings.server_command_file and atype in (
+            ActionType.MOVE, ActionType.LOOK, ActionType.STOP,
+        ):
+            if atype == ActionType.STOP:
+                self._send_server_command("stop")
+                self.input_ctrl.emergency_stop()
+            elif atype == ActionType.LOOK:
+                yaw_deg = max(-180.0, min(180.0, float(p.get("yaw", 0)) * 0.25))
+                self._send_server_command("move", 0.0, 0.0, yaw_deg)
+            else:
+                duration = max(0.2, min(4.0, float(p.get("duration", 1.5))))
+                speed = 3.5
+                self._send_server_command(
+                    "move",
+                    float(p.get("forward", 0)) * duration * speed,
+                    float(p.get("right", 0)) * duration * speed,
+                    0.0,
+                )
+            return
 
         if atype == ActionType.MOVE:
             duration = max(0.1, min(3.0, float(p.get("duration", 1.0))))

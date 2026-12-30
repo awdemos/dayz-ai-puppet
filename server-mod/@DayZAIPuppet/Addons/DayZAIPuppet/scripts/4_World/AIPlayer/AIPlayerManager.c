@@ -7,6 +7,11 @@ class AIPlayerManager
     protected bool m_ExportRunning = false;
     protected bool m_SpawnedStandalone = false;
     protected float m_ExportInterval = 2.0;
+    protected ref Timer m_ControlTimer;
+    protected int m_LastCommandSeq = 0;
+    protected float m_MoveRemaining = 0.0;
+    protected float m_StrafeRemaining = 0.0;
+    protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
     {
@@ -43,6 +48,7 @@ class AIPlayerManager
             OutfitPlayer(m_AIPlayer);
             Print("[DayZAIPuppet] Standalone AI player spawned at " + spawnPos);
             StartStateExport(exportInterval);
+            StartControlLoop();
         }
         else
         {
@@ -65,6 +71,7 @@ class AIPlayerManager
         m_ExportInterval = exportInterval;
         Print("[DayZAIPuppet] Bound state tracking to puppet client player at " + player.GetPosition());
         StartStateExport(m_ExportInterval);
+        StartControlLoop();
     }
 
     void UnbindClientPlayer(PlayerBase player)
@@ -110,6 +117,116 @@ class AIPlayerManager
         Print("[DayZAIPuppet] State export running, interval=" + intervalSec + "s");
     }
 
+    void StartControlLoop()
+    {
+        if (!m_ControlTimer)
+            m_ControlTimer = new Timer(CALL_CATEGORY_SYSTEM);
+        m_ControlTimer.Run(0.25, this, "TickControl", NULL, true);
+        Print("[DayZAIPuppet] Server command bridge running (command.json, 0.25s tick)");
+    }
+
+    static float CosDeg(float deg)
+    {
+        if (s_AngleUnit == 0)
+        {
+            float probe = Math.Cos(60.0);
+            if (Math.AbsFloat(probe - 0.5) < 0.05)
+                s_AngleUnit = 1;
+            else
+                s_AngleUnit = 2;
+        }
+        if (s_AngleUnit == 1)
+            return Math.Cos(deg);
+        return Math.Cos(deg * Math.DEG2RAD);
+    }
+
+    static float SinDeg(float deg)
+    {
+        if (s_AngleUnit == 0)
+            CosDeg(60.0);
+        if (s_AngleUnit == 1)
+            return Math.Sin(deg);
+        return Math.Sin(deg * Math.DEG2RAD);
+    }
+
+    vector RotateForwardYaw(vector dir, float yawDelta)
+    {
+        float len = Math.Sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
+        if (len < 0.001)
+            return Vector(0, 0, 1);
+        float fx = dir[0] / len;
+        float fz = dir[2] / len;
+        float c = CosDeg(yawDelta);
+        float sn = SinDeg(yawDelta);
+        float nx = fx * c + fz * sn;
+        float nz = fz * c - fx * sn;
+        return Vector(nx, 0.0, nz);
+    }
+
+    void TickControl()
+    {
+        if (!m_AIPlayer)
+            return;
+
+        string cmdPath = "$profile:DayZAIPuppet/command.json";
+        if (FileExist(cmdPath))
+        {
+            AICommandData data = new AICommandData();
+            JsonFileLoader<AICommandData>.JsonLoadFile(cmdPath, data);
+            if (data.seq != m_LastCommandSeq)
+            {
+                m_LastCommandSeq = data.seq;
+                Print("[DayZAIPuppet] Bridge cmd seq=" + data.seq + " action=" + data.action + " dist=" + data.distance + " right=" + data.right + " yaw=" + data.yaw_delta);
+                if (data.action == "stop")
+                {
+                    m_MoveRemaining = 0.0;
+                    m_StrafeRemaining = 0.0;
+                }
+                else
+                {
+                    if (data.yaw_delta != 0.0)
+                    {
+                        vector turned = RotateForwardYaw(m_AIPlayer.GetDirection(), data.yaw_delta);
+                        m_AIPlayer.SetDirection(turned);
+                    }
+                    m_MoveRemaining = data.distance;
+                    m_StrafeRemaining = data.right;
+                }
+            }
+        }
+
+        float vx = 0.0;
+        float vz = 0.0;
+        vector curDir = m_AIPlayer.GetDirection();
+        vector fwd = RotateForwardYaw(curDir, 0.0);
+        vector rightVec = Vector(fwd[2], 0.0, -fwd[0]);
+        vx = fwd[0] * m_MoveRemaining + rightVec[0] * m_StrafeRemaining;
+        vz = fwd[2] * m_MoveRemaining + rightVec[2] * m_StrafeRemaining;
+
+        float stepLen = Math.Sqrt(vx * vx + vz * vz);
+        if (stepLen > 0.001)
+        {
+            float maxStep = 1.0;
+            float factor = 1.0;
+            if (stepLen > maxStep)
+                factor = maxStep / stepLen;
+
+            float dx = vx * factor;
+            float dz = vz * factor;
+            vector pos = m_AIPlayer.GetPosition();
+            float nx = pos[0] + dx;
+            float nz = pos[2] + dz;
+            float ny = pos[1];
+            float sy = GetGame().SurfaceY(nx, nz);
+            if (sy > 0.0)
+                ny = sy + 0.05;
+
+            m_AIPlayer.SetPosition(Vector(nx, ny, nz));
+            m_MoveRemaining = m_MoveRemaining * (1.0 - factor);
+            m_StrafeRemaining = m_StrafeRemaining * (1.0 - factor);
+        }
+    }
+
     void StopStateExport()
     {
         if (m_StateExportTimer)
@@ -129,4 +246,14 @@ class AIPlayerManager
     {
         m_SpawnPosition = pos;
     }
+}
+
+
+class AICommandData
+{
+    int seq = 0;
+    string action = "move";
+    float distance = 0.0;
+    float right = 0.0;
+    float yaw_delta = 0.0;
 }
