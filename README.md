@@ -368,3 +368,32 @@ never Weston headless XWayland, which dies via `-terminate` on last client disco
   `dayz-ai-puppet.service` (`DISPLAY=:99`, `VOICE_INPUT_MODE=xtest`, `VOICE_PTT_KEY=o`,
   `PLANNER_BASE_URL=http://192.168.2.9:8331/v1`). `LaunchOptions` for app 221100:
   `PROTON_USE_XALIA=0 %command%`.
+
+## Server-side Multi-Bots (Option A: `dayz-ai-bots.service`)
+
+Multiple AI survivors run directly on the DayZ server as server-side `PlayerBase` entities (no extra
+Steam clients, Steam accounts, Proton prefixes, or Xvfb windows). Each bot is spawned, moved, and
+outfitted by `AIServerBot` (subclass of `AIPlayerManager` so per-bot movement, melee, loot, eat, drink,
+and heal state stay isolated from the client puppet's `AIPlayerManager` singleton), coordinated by
+`AIServerBots` on the server.
+
+- Server config `$profile:DayZAIPuppet/bots.json` (hot-reloaded every 10s by `AIServerBots.TickBots`):
+  `{"enabled": true, "count": 3, "originX": 10640.0, "originZ": 2420.0, "spreadMeters": 24.0}`.
+  Change `count` (0 to 8) to scale bots up or down without restarting the server or Python service.
+  Server writes active ids and names to `bots/manifest.json`.
+- Per-bot files: `$profile:DayZAIPuppet/bots/<botId>/command.json` and `state.json` (with `nearby_targets`
+  strings such as `"Player (24m SW)"` and `"Zombie (11m SE)"`), plus `audit.jsonl`.
+- Dead bots are automatically respawned by the server mod after 15s. Bots ignore each other in combat
+  (only attack zombies) and can see nearby bots and real players as `Player`.
+- Controller: `python -m dayz_ai_puppet.bots` (systemd `dayz-ai-bots.service`, enabled). It hot-reloads
+  `bots/manifest.json` every 5s to start/stop bot worker threads. Each worker runs its own `ServerBridge`,
+  `SurvivalPolicy`, `WaypointDirector` (spread rank offset so bots pick different towns), async
+  `LivePlanner` persona (`Ember`, `Breeze`, `Hawk`, `Sage`, `Flint`, `Wren`, `Cove`, `Pike`), and social
+  reply loop with per-message cooldowns and directed replies.
+- Bot speech uses a shared text conversation feed (`bots/social.jsonl`), not DayZ VOIP (server-side bots
+  have no client microphone/PTT). Nearby bots greet each other and reply to each other in context.
+
+Bot admin HTTP API on `127.0.0.1:8766` (`BOTS_ADMIN_PORT`):
+- `GET /status` or `/bots`: per-bot health, blood, energy, position, inventory, kills, nearby targets,
+  current mode, last line, and recent social feed entries.
+- `POST /speak` with `{"bot": "Ember", "text": "..."}`: post a line for a bot (by name or id) into the feed.

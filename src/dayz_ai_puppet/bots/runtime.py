@@ -150,7 +150,7 @@ class BotWorker:
         self._social_future: concurrent.futures.Future | None = None
         self._social_queued_meta: dict[str, Any] = {}
         self._last_social_ts = 0.0
-        self._seen_social_ts = 0.0
+        self._handled_social_keys: set[str] = set()
         self._next_social_interval = settings.bots_social_cooldown_s + index * 7.0
         self._last_pos: tuple[float, ...] | None = None
         self.mode = "starting"
@@ -289,15 +289,15 @@ class BotWorker:
             return
 
         entries = self.feed.snapshot(limit=40)
-        seen_ts = self._seen_social_ts
-        max_seen_ts = seen_ts
         reply_target: dict[str, Any] | None = None
+        cooldown_ok = now - self._last_social_ts > self._next_social_interval
         for e in entries:
             ets = float(e.get("ts", 0.0))
-            if ets <= seen_ts or e.get("bot_id") == self.bot_id:
+            if e.get("bot_id") == self.bot_id:
                 continue
-            if ets > max_seen_ts:
-                max_seen_ts = ets
+            key = f"{e.get('bot_id')}:{ets}"
+            if key in self._handled_social_keys:
+                continue
             to_id = str(e.get("to_id", ""))
             age_s = time.time() - ets
             if age_s > 90.0:
@@ -310,9 +310,11 @@ class BotWorker:
                 if dist_m > 85.0:
                     continue
             if to_id == self.bot_id:
-                reply_target = e
-                break
-            if to_id == "" and now - self._last_social_ts > self._next_social_interval:
+                if now - self._last_social_ts > 10.0:
+                    reply_target = e
+                    self._handled_social_keys.add(key)
+                    break
+            elif to_id == "" and cooldown_ok:
                 already_answered = any(
                     float(o.get("ts", 0)) > ets
                     and str(o.get("to_id", "")) == str(e.get("bot_id", ""))
@@ -320,9 +322,10 @@ class BotWorker:
                 )
                 if not already_answered:
                     reply_target = e
-        self._seen_social_ts = max_seen_ts
-
-        cooldown_ok = now - self._last_social_ts > self._next_social_interval
+                    self._handled_social_keys.add(key)
+                    break
+        if len(self._handled_social_keys) > 400:
+            self._handled_social_keys = set(list(self._handled_social_keys)[-200:])
         context_note = ""
         heard_text: str | None = None
         to_id = ""
