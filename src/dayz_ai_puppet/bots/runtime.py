@@ -230,9 +230,16 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
 
 
 def resolve_mentioned_bot(text: str, name_to_id: dict[str, str]) -> str:
+    import difflib
+
     low = str(text or "").lower()
     for name_low, bid in name_to_id.items():
         if re.search(r"\b" + re.escape(name_low) + r"\b", low):
+            return bid
+    words = [re.sub(r"[^a-z]", "", w) for w in low.split()]
+    candidates = [w for w in words if len(w) >= 4]
+    for name_low, bid in name_to_id.items():
+        if len(name_low) >= 4 and difflib.get_close_matches(name_low, candidates, n=1, cutoff=0.78):
             return bid
     return ""
 

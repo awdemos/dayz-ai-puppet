@@ -393,3 +393,12 @@ def test_resolve_mentioned_bot_by_name():
     names = {"ember": "bot1", "breeze": "bot2"}
     assert resolve_mentioned_bot("Hey Ember can we trade?", names) == "bot1"
     assert resolve_mentioned_bot("hi everyone", names) == ""
+
+
+def test_fuzzy_mentions_and_human_intent_survive_typos():
+    from dayz_ai_puppet.bots.negotiation import classify_human_intent
+
+    names = {"ember": "bot1", "breeze": "bot2"}
+    assert resolve_mentioned_bot("Eberm an we trde food?", names) == "bot1"
+    assert classify_human_intent("Eberm can we trde food?") == "trade"
+    assert classify_human_intent("let us from an allaince") == "alliance"
