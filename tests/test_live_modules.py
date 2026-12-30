@@ -276,3 +276,16 @@ def test_policy_skips_junk_loot_and_escapes_when_stuck():
         t[0] += 0.5
         d2 = p.step(gs, waypoint=(90.0, 500.0, "Town"))
         assert "escape" in d2.reason and not d2.ask_llm
+
+
+def test_parse_nearby_threats_from_flat_strings():
+    from dayz_ai_puppet.live.policy import parse_nearby_threats
+
+    gs = GameState(
+        nearby_entities=[{}],
+        nearby_targets=["Zombie (4m NE)", "Player (12m W)", "Garbage"],
+    )
+    ts = parse_nearby_threats(gs)
+    assert len(ts) == 2
+    assert ts[0]["type"] == "Zombie" and ts[0]["distance"] == 4.0 and ts[0]["bearing"] == 45.0
+    assert ts[1]["type"] == "Player" and ts[1]["bearing"] == 270.0

@@ -94,7 +94,9 @@ class LivePlanner:
             "hands_item": gs.hands_item,
             "inventory": gs.inventory[:20],
             "nearby_items": (gs.nearby_items or [])[:10],
-            "nearby_entities": (gs.nearby_entities or [])[:8],
+            "nearby_entities": (
+                getattr(gs, "nearby_targets", None) or gs.nearby_entities or []
+            )[:8],
             "last_action_result": gs.last_action_result,
             "move_remaining_m": round(gs.move_remaining, 1),
             "zombies_killed": gs.zombies_killed,

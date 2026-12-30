@@ -60,7 +60,7 @@ class AIStateExporter
         float aheadZ = pos[2] + (dir[2] * 20.0);
         state.terrain_ahead_20 = GetGame().SurfaceY(aheadX, aheadZ);
 
-        state.bleeding = player.IsBleeding();
+        state.bleeding = (player.IsBleeding() || state.blood < 4500.0);
 
         EntityAI handsEntity = player.GetHumanInventory().GetEntityInHands();
         if (handsEntity)
@@ -104,6 +104,7 @@ class AIStateExporter
     static void ExportNearby(PlayerBase player, AIStateData state, vector pos)
     {
         state.nearby_entities.Clear();
+        state.nearby_targets.Clear();
         state.nearby_items.Clear();
         array<Object> objects = new array<Object>();
         GetGame().GetObjectsAtPosition(pos, 45.0, objects, null);
@@ -141,6 +142,7 @@ class AIStateExporter
             info.direction = CompassLabel(bearing);
             info.bearing = Math.Round(bearing);
             state.nearby_entities.Insert(info);
+            state.nearby_targets.Insert(label + " (" + Math.Round(dist).ToString() + "m " + info.direction + ")");
         }
 
         foreach (Object obj2 : objects)
@@ -195,6 +197,7 @@ class AIStateData
     string hands_item;
     ref array<string> inventory = new array<string>();
     ref array<AINearbyEntity> nearby_entities = new array<AINearbyEntity>();
+    ref array<string> nearby_targets = new array<string>();
     ref array<string> nearby_items = new array<string>();
     float recent_damage;
     float max_health = 100.0;
