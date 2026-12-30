@@ -389,7 +389,7 @@ class BotAgent:
         self.social_future: concurrent.futures.Future | None = None
         self.social_queued_at = 0.0
         self.seq = random.randint(1, 500_000_000)
-        self.chat_seq = 1
+        self.chat_seq = random.randint(1, 500_000_000)
         self.book = RelationshipBook((base_dir or Path("/tmp")) / bot_id / "relationships.json")
         self.social_meta: dict[str, str] = {}
         self.last_book_save = 0.0

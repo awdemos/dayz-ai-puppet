@@ -402,3 +402,12 @@ def test_fuzzy_mentions_and_human_intent_survive_typos():
     assert resolve_mentioned_bot("Eberm an we trde food?", names) == "bot1"
     assert classify_human_intent("Eberm can we trde food?") == "trade"
     assert classify_human_intent("let us from an allaince") == "alliance"
+
+
+def test_chat_seq_seed_is_high_to_avoid_server_high_watermark_collision():
+    from dayz_ai_puppet.bots.runtime import BotAgent
+
+    a1 = BotAgent("bot1", "Ember", _settings(), 0)
+    a2 = BotAgent("bot1", "Ember", _settings(), 0)
+    assert a1.chat_seq > 1_000_000 and a2.chat_seq > 1_000_000
+    assert a1.next_seq() != a2.next_seq() or a1.chat_seq != a2.chat_seq
