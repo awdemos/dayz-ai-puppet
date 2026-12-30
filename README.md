@@ -487,8 +487,12 @@ Server-side bots now form persistent, behavior-changing relationships instead of
     acknowledgements are tagged `kind: "ack_note"` and not re-answered, so handshakes always terminate.
   - Starter cargo (bandages, pears, apples, soda, knife) is created via `CreateObject` and transferred
     with `TakeEntityToTargetInventory`/`ServerTakeEntityToHands` because direct `CreateInInventory`
-    drops items on fresh server-spawned `PlayerBase` entities. Trades select a spare food/drink/medical
-    item and **actually drop it on the ground** once (tracked in `executed_trades`).
+    drops items on fresh server-spawned `PlayerBase` entities). Trades use a dedicated `drop_trade_gift`
+    bridge action that physically places a supply item on the ground once per trade (tracked in
+    `executed_trades`): drops a real owned item when present, or places a whitelisted supply parcel
+    (`Pear`, `SodaCan_Cola`, `BandageDressing`, etc.) on the ground in front of the bot when simulated
+    cargo is empty (`placed trade gift on ground: <item>`). Human trade proposals fall back to a
+    sensible parcel class (food, cola for water, bandage for meds) so trades never fail on empty cargo.
   - The LLM only writes the natural spoken line matching the already-decided outcome and receives trust
     score, active pact, and the last 6 turns of conversation history as context.
 - Pacts bind movement policy: bots with an active `alliance` pact follow and regroup near their partner
@@ -498,10 +502,15 @@ Server-side bots now form persistent, behavior-changing relationships instead of
 - Human-to-bot negotiation channels:
   - In-game text chat: `MissionServer.OnEvent` hooks `ChatMessageEventTypeID` into `$profile:DayZAIPuppet/human_inbox.json`
     and `BotSupervisor` ingests new lines into `SocialFeed` with speaker position.
-  - Bot-to-human game chat: bots' replies are written to `bots/chat_out.json` (per-bot sequence acked via
-    `chatSeqs` in `bots_state.json`) and the server delivers them via `PlayerBase.MessageStatus` (status HUD banner) as
-    `"<BotName>: <line>"`, either to the addressed human tag anywhere on the map
-    or broadcast to human players within 100m (rate-limited to 1 broadcast per 6s per bot).
+  - Bot-to-human game voice: direct bot replies to a human (`to_id` human tag) are spoken **over real
+    DayZ VOIP** via the voice-relay bridge (`BOTS_VOICE_RELAY=true` by default, posting to
+    `BOTS_VOICE_RELAY_URL`, default `http://127.0.0.1:8765/speak`: Piper TTS -> virtual mic -> PTT).
+    An echo guard records relayed texts and excludes them from the Frost voice bridge so bots never
+    hear their own VOIP lines back. Ambient bot-to-bot chatter is not spoken over VOIP. In parallel,
+    bot lines are written to `bots/chat_out.json` with per-bot sequence acks (`chatSeqs`) and delivered
+    via `hp.MessageStatus` on the server. Verified limitation on this native Linux server build:
+    `ChatMP`/`MessageStatus` advance server-side sequence acks without rendering text in the client's
+    HUD chat/banner widget, which is why the VOIP voice relay is the primary audible human channel.
   - Frost voice bridge: nearby bots ingest new Frost `voice_history.jsonl` `heard`/`spoken` entries
     tagged with Frost's live position, so bots within 90m hear what Frost says on VOIP.
   - HTTP simulation endpoint: `POST http://127.0.0.1:8766/human_say` with
