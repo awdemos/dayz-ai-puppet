@@ -237,16 +237,26 @@ def select_social_candidate(
     cooldown_ok: bool,
     directed_ok: bool,
     now_wall: float,
+    human_ok: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
-    # Two passes: protocol messages (acks, then proposals) first so handshakes close promptly.
-    for priority_pass in ("ack", "proposal", "chat"):
+    # Passes: handshake acks, human messages, bot proposals, then bot chit-chat.
+    for priority_pass in ("ack", "human", "proposal", "chat"):
         for e in entries:
             ets = float(e.get("ts", 0.0))
             if e.get("bot_id") == my_id or e.get("kind") == "ack_note":
                 continue
             has_ack = bool(e.get("ack_type"))
             has_prop = bool(e.get("proposal_type"))
-            pass_kind = "ack" if has_ack else ("proposal" if has_prop else "chat")
+            bid_tmp = str(e.get("bot_id", ""))
+            is_h = bid_tmp.startswith("human_") or bid_tmp == "Frost"
+            if has_ack:
+                pass_kind = "ack"
+            elif is_h:
+                pass_kind = "human"
+            elif has_prop:
+                pass_kind = "proposal"
+            else:
+                pass_kind = "chat"
             if pass_kind != priority_pass:
                 continue
             key = f"{e.get('bot_id')}:{ets}"
@@ -267,8 +277,9 @@ def select_social_candidate(
             is_human_sender = bid_str.startswith("human_") or bid_str == "Frost"
             if to_me and directed_ok:
                 return e, key
-            if is_human_sender and to_id == "" and directed_ok:
-                return e, key
+            if is_human_sender and (human_ok or directed_ok):
+                if to_id == "" or to_me:
+                    return e, key
             if to_id == "" and cooldown_ok:
                 already_answered = any(
                     float(o.get("ts", 0)) > ets
@@ -614,9 +625,24 @@ class BotSupervisor:
         w = command_to_wire(str(action.get("action", "stop")), action.get("params") or {})
         self._pending[ag.bot_id] = (ag.next_seq(), time.monotonic(), w)
 
-    def _tick_agent_policy(self, ag: BotAgent, gs: GameState) -> str:
+    def _tick_agent_policy(
+        self,
+        ag: BotAgent,
+        gs: GameState,
+        ally_target: tuple[str, tuple[float, float, float]] | None = None,
+    ) -> str:
         wname, _wx, _wz, wbearing, wdist = ag.waypoints.target_for(gs.position)
         wp = (wbearing, wdist, wname)
+        if ally_target is not None:
+            label, apos = ally_target
+            import math as _math
+
+            dx, dz = apos[0] - gs.position[0], apos[2] - gs.position[2]
+            dist_a = _math.hypot(dx, dz)
+            if dist_a > 6.0:
+                b_ang = _math.degrees(_math.atan2(dx, dz)) % 360.0
+                wname = f"ally_{label}"
+                wp = (b_ang, dist_a, wname)
         dec = ag.policy.step(gs, speaking=False, waypoint=wp)
         ag.policy_last_reason = dec.reason
         mode = f"policy:{dec.reason}"
@@ -875,6 +901,7 @@ class BotSupervisor:
             cooldown_ok,
             directed_ok,
             now_w,
+            human_ok=(now_m - ag.last_social_ts > 5.0),
         )
 
         # Gate token budget before mutating relationship state for initiative messages.
@@ -1038,7 +1065,12 @@ class BotSupervisor:
                         ally_id = ag.book.active_alliance_partner(time.time())
                         ally_pos = self._pos_by_id.get(ally_id) if ally_id else None
                         prev_reason = ag.policy_last_reason
-                        mode = self._tick_agent_policy(ag, gs)
+                        ally_t = (
+                            (ag.book.get(ally_id).label, ally_pos)
+                            if (ally_id and ally_pos)
+                            else None
+                        )
+                        mode = self._tick_agent_policy(ag, gs, ally_t)
                         pm = pact_move_action(gs, ally_pos, follow_dist_m=16.0)
                         if (
                             pm is not None
