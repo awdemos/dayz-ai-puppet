@@ -490,3 +490,47 @@ def test_compass_and_landmarks_in_loop(tmp_path):
     assert loop._compass(0) == "N"
     assert loop._compass(45) == "NE"
     assert loop._compass(302) == "NW"
+
+
+class TestFullPlayBridgeMapping:
+    def test_inventory_stance_combat_and_weapon_mappings(self, tmp_path):
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        cmd_file = tmp_path / "command.json"
+        settings = Settings(
+            server_command_file=str(cmd_file), kimi_api_key="x", input_backend="uinput"
+        )
+        with patch("dayz_ai_puppet.loop.DayZAgent"):
+            loop = DayZAILoop(settings)
+        loop.input_ctrl = MagicMock()
+
+        cases = [
+            (ActionType.EQUIP, {"item": "KitchenKnife"}, "equip", "KitchenKnife"),
+            (ActionType.INVENTORY, {}, "equip", ""),
+            (ActionType.DROP, {"item": "Chemlight_Yellow"}, "drop", "Chemlight_Yellow"),
+            (ActionType.CROUCH, {}, "stance", "crouch"),
+            (ActionType.PRONE, {}, "stance", "prone"),
+            (ActionType.STANCE, {"stance": "stand"}, "stance", "stand"),
+            (ActionType.SHOOT, {}, "shoot", ""),
+            (ActionType.ATTACK, {}, "attack", ""),
+        ]
+        prev_seq = 0
+        for atype, params, exp_action, exp_param in cases:
+            loop._execute_action(Action(type=atype, params=params))
+            data = json.loads(cmd_file.read_text())
+            assert data["action"] == exp_action
+            assert data["param"] == exp_param
+            assert data["seq"] > prev_seq
+            prev_seq = data["seq"]
+        loop.input_ctrl.shoot.assert_not_called()
+        loop.input_ctrl.crouch.assert_not_called()
+        loop.input_ctrl.toggle_inventory.assert_not_called()
+
+    def test_stance_and_last_result_in_game_state(self):
+        client = ServerStateClient(url="", fallback_file="")
+        st = client._parse_state(
+            {"position": [1, 2, 3], "stance": "crouch", "last_action_result": "looted KitchenKnife"}
+        )
+        assert st.stance == "crouch"
+        assert st.last_action_result == "looted KitchenKnife"
+        assert st.to_dict()["last_action_result"] == "looted KitchenKnife"

@@ -35,12 +35,16 @@ class GameState:
     connected: bool = True
     ground_height: float = 0.0
     terrain_ahead_20: float = 50.0
+    stance: str = "stand"
+    last_action_result: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "connected": self.connected,
             "ground_height": self.ground_height,
             "terrain_ahead_20": self.terrain_ahead_20,
+            "stance": self.stance,
+            "last_action_result": self.last_action_result,
             "health": self.health,
             "blood": self.blood,
             "energy": self.energy,
@@ -127,6 +131,8 @@ class ServerStateClient:
             connected=bool(data.get("connected", True)),
             ground_height=float(data.get("ground_height", 0.0)),
             terrain_ahead_20=float(data.get("terrain_ahead_20", 50.0)),
+            stance=str(data.get("stance", "stand")),
+            last_action_result=str(data.get("last_action_result", "")),
         )
 
     def _read_file_state(self) -> GameState:
