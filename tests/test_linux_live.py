@@ -90,7 +90,7 @@ class TestVisionWindowAndBlank:
     def test_parse_bad_geometry_returns_none(self):
         assert parse_xdotool_geometry("garbage") is None
 
-    def test_window_region_used_in_capture(self):
+    def test_mss_monitor_fallback_when_xget_fails(self):
         vis = DayZVision(width=640, height=360, window_name="DayZ")
         vis._window_id = lambda: 555
         vis._grab_xgetimage = lambda wid: None
@@ -103,8 +103,7 @@ class TestVisionWindowAndBlank:
             mock_mss.mss.return_value.__exit__ = MagicMock(return_value=False)
             with patch("dayz_ai_puppet.vision.capture.Image.frombytes", return_value=real_img):
                 out = vis.capture()
-        expected_rect = {"left": 10, "top": 20, "width": 1280, "height": 720}
-        assert mock_sct.grab.call_args[0][0] == expected_rect
+        assert mock_sct.grab.call_args[0][0] == mock_sct.monitors[vis.monitor]
         assert out.size == (640, 360)
         assert vis.last_capture_blank is False
 
