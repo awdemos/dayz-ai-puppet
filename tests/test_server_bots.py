@@ -1,4 +1,6 @@
 import json
+import time
+from unittest.mock import MagicMock
 
 from dayz_ai_puppet.bots.runtime import (
     BotSupervisor,
@@ -133,8 +135,6 @@ def test_select_social_candidate_keeps_unanswered_broadcast_until_cooldown():
 
 
 def test_live_planner_multi_pool_failover_and_round_robin(monkeypatch):
-    from unittest.mock import MagicMock
-
     monkeypatch.setattr(
         "dayz_ai_puppet.live.planner.OpenAI",
         MagicMock(return_value=MagicMock()),
@@ -225,8 +225,6 @@ def test_bot_supervisor_reads_batch_and_writes_commands(tmp_path):
 
 
 def test_planner_circuit_breaker_skips_failing_endpoint(monkeypatch):
-    from unittest.mock import MagicMock
-
     monkeypatch.setattr("dayz_ai_puppet.live.planner.OpenAI", MagicMock(return_value=MagicMock()))
     settings = _settings(planner_extra_base_urls="http://extra/v1", bots_llm_timeout_s=1.0)
     p = LivePlanner(settings)
@@ -256,7 +254,6 @@ def test_planner_circuit_breaker_skips_failing_endpoint(monkeypatch):
 
 
 def test_negotiation_book_persistence_and_pact_expiry(tmp_path):
-    import time
 
     from dayz_ai_puppet.bots.negotiation import RelationshipBook
 
@@ -411,3 +408,46 @@ def test_chat_seq_seed_is_high_to_avoid_server_high_watermark_collision():
     a2 = BotAgent("bot1", "Ember", _settings(), 0)
     assert a1.chat_seq > 1_000_000 and a2.chat_seq > 1_000_000
     assert a1.next_seq() != a2.next_seq() or a1.chat_seq != a2.chat_seq
+
+
+def test_poll_frost_bridge_ingests_new_voice_lines_once(tmp_path, monkeypatch):
+    settings = _settings(bots_base_dir=str(tmp_path / "bots"), bots_admin_port=0)
+    sup = BotSupervisor(settings)
+    # Parent dir holds fake Frost main state.json
+    parent = (tmp_path / "bots").parent
+    parent.mkdir(parents=True, exist_ok=True)
+    (parent / "state.json").write_text(
+        json.dumps({"connected": 1, "position": [100.0, 6.0, 200.0]})
+    )
+
+    voice_dir = tmp_path / "dayz-voice-fake"
+    voice_dir.mkdir()
+    vfile = voice_dir / "voice_history.jsonl"
+    vfile.write_text(json.dumps({"kind": "spoken", "text": "Old line from earlier"}) + "\n")
+
+    real_glob = __import__("glob").glob
+    monkeypatch.setattr(
+        "glob.glob",
+        lambda pat: [str(vfile)] if "dayz-voice-" in pat else real_glob(pat),
+    )
+
+    sup._last_frost_poll = 0.0
+    sup._poll_frost_bridge()
+    # Seed read: offset starts at end, so nothing posted yet.
+    assert sup._frost_pos == (100.0, 6.0, 200.0)
+
+    with vfile.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"kind": "heard", "text": "Hey Ember want an alliance?"}) + "\n")
+        fh.write(json.dumps({"kind": "spoken", "text": "Sure I am friendly"}) + "\n")
+    sup._last_frost_poll = 0.0
+    sup._poll_frost_bridge()
+    snap = sup.feed.snapshot(10)
+    texts = [s["text"] for s in snap if s.get("kind") == "human_voice"]
+    assert texts == ["Hey Ember want an alliance?", "Sure I am friendly"]
+
+    # Second poll with no new bytes posts nothing new.
+    sup._last_frost_poll = 0.0
+    sup._poll_frost_bridge()
+    texts2 = [s["text"] for s in sup.feed.snapshot(10) if s.get("kind") == "human_voice"]
+    assert texts2 == texts
+    sup.stop()
