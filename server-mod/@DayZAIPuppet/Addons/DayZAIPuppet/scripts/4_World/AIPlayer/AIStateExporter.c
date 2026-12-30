@@ -10,16 +10,19 @@ class AIStateExporter
 {
     protected static float s_LastHealth = -1.0;
 
-    static void ExportDisconnected()
+    static void ExportDisconnected(string outPath = "")
     {
         AIStateData state = new AIStateData();
         state.connected = false;
         state.health = 0.0;
         state.bleeding = false;
-        JsonFileLoader<AIStateData>.JsonSaveFile("$profile:DayZAIPuppet/state.json", state);
+        string targetPath = "$profile:DayZAIPuppet/state.json";
+        if (outPath != "")
+            targetPath = outPath;
+        JsonFileLoader<AIStateData>.JsonSaveFile(targetPath, state);
     }
 
-    static void ExportState(PlayerBase player, bool connected, string stance = "stand", string lastResult = "", int zombiesKilled = 0, int trackedAlive = 0, float targetDist = -1.0, float targetHp = -1.0, int lastSeq = 0, float moveRemaining = 0.0)
+    static void ExportState(PlayerBase player, bool connected, string stance = "stand", string lastResult = "", int zombiesKilled = 0, int trackedAlive = 0, float targetDist = -1.0, float targetHp = -1.0, int lastSeq = 0, float moveRemaining = 0.0, string outPath = "", float prevHealth = -1.0)
     {
         if (!player)
         {
@@ -76,12 +79,22 @@ class AIStateExporter
         ExportInventory(player, state);
         ExportNearby(player, state, pos);
 
-        if (s_LastHealth < 0)
+        if (prevHealth >= 0.0)
+        {
+            state.recent_damage = prevHealth - state.health;
+        }
+        else
+        {
+            if (s_LastHealth < 0)
+                s_LastHealth = state.health;
+            state.recent_damage = s_LastHealth - state.health;
             s_LastHealth = state.health;
-        state.recent_damage = s_LastHealth - state.health;
-        s_LastHealth = state.health;
+        }
 
-        JsonFileLoader<AIStateData>.JsonSaveFile("$profile:DayZAIPuppet/state.json", state);
+        string targetPath = "$profile:DayZAIPuppet/state.json";
+        if (outPath != "")
+            targetPath = outPath;
+        JsonFileLoader<AIStateData>.JsonSaveFile(targetPath, state);
     }
 
     static void ExportInventory(PlayerBase player, AIStateData state)

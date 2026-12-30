@@ -62,8 +62,12 @@ VOICE_PROMPT = (
 
 
 class LivePlanner:
-    def __init__(self, settings: Any) -> None:
+    def __init__(
+        self, settings: Any, persona: str = "Frost", persona_style: str = ""
+    ) -> None:
         self.settings = settings
+        self.persona = persona
+        self.persona_style = persona_style
         self.client = OpenAI(
             api_key=settings.planner_api_key or "none",
             base_url=settings.planner_base_url,
@@ -71,6 +75,25 @@ class LivePlanner:
             max_retries=0,
         )
         self.model = settings.planner_model
+        self.decide_prompt = PLANNER_PROMPT
+        self.voice_prompt = VOICE_PROMPT
+        if persona != "Frost" or persona_style:
+            style_line = f" Personality and style: {persona_style}\n" if persona_style else "\n"
+            self.decide_prompt = (
+                f"Your survivor name is {persona}.{style_line}"
+                "Survive, scavenge, avoid dying to infected, and you may cooperate or trade "
+                "with nearby players and other survivors instead of fighting them.\n"
+                + PLANNER_PROMPT
+            )
+            self.voice_prompt = (
+                f"You are a survivor in DayZ named {persona}, speaking to nearby survivors.\n"
+                "Write ONLY your spoken line: no markdown, no quotation marks, "
+                "no stage directions, "
+                "and no em-dashes. Keep it natural spoken English, 1 to 2 short sentences, at most "
+                "24 words total.\n"
+                f"Personality and style: {persona_style or 'friendly, pragmatic survivor'}\n"
+                "Respond directly to what the other survivor just said or to the situation."
+            )
 
     def _call(self, system: str, user: str, max_tokens: int) -> str:
         resp = self.client.chat.completions.create(
@@ -119,7 +142,7 @@ class LivePlanner:
         user_obj = {"state": self.state_summary(gs, extra), "lessons": (lessons or [])[-3:]}
         for _ in range(2):
             try:
-                text = self._call(PLANNER_PROMPT, json.dumps(user_obj, ensure_ascii=False), 260)
+                text = self._call(self.decide_prompt, json.dumps(user_obj, ensure_ascii=False), 260)
                 m = re.search(r"\{.*\}", text, flags=re.S)
                 if not m:
                     continue
@@ -152,10 +175,14 @@ class LivePlanner:
         else:
             prompt = f"{sit}\nSituation: {context_note}".strip()
         try:
-            text = self._call(VOICE_PROMPT, prompt, 120)
+            text = self._call(self.voice_prompt, prompt, 120)
         except Exception as exc:
             log.warning("speech LLM failed: %s", exc)
-            text = "Hey, friendly here. Just scavenging for supplies, good luck out there."
+            text = (
+                "Hey, friendly here. Just scavenging for supplies, good luck out there."
+                if self.persona == "Frost"
+                else "Hey there, friendly survivor. Just looking for supplies."
+            )
         text = (
             text.replace('"', "").replace("*", "").replace("\u2014", ", ").replace("&mdash;", ", ")
         )

@@ -38,6 +38,7 @@ modded class MissionServer
         JsonFileLoader<AIConfigData>.JsonSaveFile(configPath, config);
         AIPlayerManager.GetInstance().ApplyAdminConfig(config);
         AIPlayerManager.GetInstance().StartAdminConfigLoop();
+        GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(StartServerBotsDelayed, 20000, false);
 
         if (m_AISpawnStandalone)
         {
@@ -85,6 +86,12 @@ modded class MissionServer
     {
         AIPlayerManager.GetInstance().UnbindClientPlayer(player);
         super.OnClientDisconnectedEvent(identity, player, logoutTime, authFailed);
+    }
+
+    void StartServerBotsDelayed()
+    {
+        Print("[DayZAIPuppet] Starting server-side bot manager");
+        AIServerBots.GetInstance().Start();
     }
 
     void StartPuppetWatcherDelayed(float exportInterval)
