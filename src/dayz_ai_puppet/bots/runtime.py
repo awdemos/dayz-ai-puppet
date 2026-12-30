@@ -448,10 +448,10 @@ class BotSupervisor:
         now = time.time()
         mt = float(batch.get("moveTicks", 0))
         st = float(batch.get("serverTimeMs", 0.0))
+        if self._sim_window and (mt < self._sim_window[-1][1] or st < self._sim_window[-1][2]):
+            self._sim_window.clear()
         self._sim_window.append((now, mt, st))
-        self._sim_window = [
-            s for s in self._sim_window if now - s[0] <= 20.0
-        ]
+        self._sim_window = [s for s in self._sim_window if now - s[0] <= 20.0]
         if len(self._sim_window) >= 3:
             t0, m0, s0 = self._sim_window[0]
             dt_wall = now - t0
