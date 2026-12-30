@@ -57,6 +57,9 @@ class DayZAILoop:
         self._goal_cache: tuple[str, str] = (settings.agent_goal, settings.agent_extra_prompt)
         self._goal_cache_mtime: float = 0.0
         self._coach_cooldowns: dict[str, float] = {}
+        self._last_look_cmd_time: float = 0.0
+        self._look_since_last_move: bool = False
+        self._last_bridge_payload: dict[str, Any] | None = None
         self.nav_target: Landmark | None = None
         if settings.nav_target_x != 0.0 or settings.nav_target_z != 0.0:
             self.nav_target = Landmark(
@@ -176,11 +179,14 @@ class DayZAILoop:
             state_dict.get("heading_error_deg"),
         )
 
-        if self.settings.server_command_file and self._run_bridge_coach(game_state_obj):
-            pass
-        else:
+        self._last_bridge_payload = None
+        if not (self.settings.server_command_file and self._run_bridge_coach(game_state_obj)):
             for action in actions:
                 self._execute_action(action)
+        if self.settings.server_command_file:
+            self._write_audit_record(
+                goal, game_state_obj, actions, self._last_bridge_payload is not None
+            )
 
         if game_state_obj.health <= 0:
             # Record death only on the transition into death, not every tick
@@ -323,6 +329,33 @@ class DayZAILoop:
             return True
         return False
 
+    def _write_audit_record(
+        self, goal: str, gs: Any, actions: list[Any], executed_bridge: bool
+    ) -> None:
+        path = self.settings.decision_log_file
+        if not path:
+            return
+        try:
+            record = {
+                "ts": round(time.time(), 3),
+                "goal": goal,
+                "pos": [round(float(x), 2) for x in gs.position],
+                "health": round(float(gs.health), 2),
+                "energy": round(float(gs.energy), 2),
+                "water": round(float(gs.water), 2),
+                "stance": gs.stance,
+                "hands_item": gs.hands_item,
+                "last_action_result": gs.last_action_result,
+                "llm_actions": [(a.type.value, a.params) for a in actions],
+                "coach_or_bridge": self._last_bridge_payload if executed_bridge else None,
+            }
+            p = Path(path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
+        except Exception as exc:
+            log.debug("audit log write failed: %s", exc)
+
     def _send_server_command(
         self,
         action_name: str,
@@ -344,6 +377,7 @@ class DayZAILoop:
         }
         path = Path(self.settings.server_command_file)
         tmp = path.with_suffix(path.suffix + ".tmp")
+        self._last_bridge_payload = payload
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.replace(path)
 
@@ -398,14 +432,22 @@ class DayZAILoop:
             elif atype == ActionType.HEAL:
                 self._send_server_command("heal")
             elif atype == ActionType.LOOK:
+                now = time.monotonic()
                 yaw_deg = max(-180.0, min(180.0, float(p.get("yaw", 0))))
-                self._send_server_command("move", 0.0, 0.0, yaw_deg)
+                if now - self._last_look_cmd_time < 5.0 or self._look_since_last_move:
+                    hb = self._target_bearing_deg if self.nav_target is not None else -1.0
+                    self._send_server_command("move", 12.0, 0.0, 0.0, "", hb)
+                else:
+                    self._send_server_command("look", 0.0, 0.0, yaw_deg)
+                    self._last_look_cmd_time = now
+                    self._look_since_last_move = True
             elif atype == ActionType.RUN:
                 fwd = float(p.get("forward", 1.0) or 1.0)
                 self._send_server_command(
                     "move", fwd * 2.0 * 5.5, float(p.get("right", 0)) * 11.0, 0.0
                 )
             else:
+                self._look_since_last_move = False
                 duration = max(0.2, min(6.0, float(p.get("duration", 2.0))))
                 speed = 5.0
                 hb = -1.0

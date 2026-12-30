@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     agent_extra_prompt: str = ""
     agent_goal_file: str = ""
     bridge_coach_enabled: bool = True
+    decision_log_file: str = ""
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"

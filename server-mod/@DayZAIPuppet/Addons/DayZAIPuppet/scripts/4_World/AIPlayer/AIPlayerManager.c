@@ -16,6 +16,13 @@ class AIPlayerManager
     protected string m_StanceName = "stand";
     protected string m_LastResult = "";
     protected float m_TargetBearing = -1.0;
+    protected ref Timer m_ConfigTimer;
+    protected bool m_BridgeEnabled = true;
+    protected bool m_AllowAnyClient = true;
+    protected ref array<string> m_AdminIds = new array<string>();
+    protected float m_MaxCommandDistance = 60.0;
+    protected bool m_AutoEscapeWater = true;
+    protected bool m_LogCommands = true;
     protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
@@ -61,10 +68,36 @@ class AIPlayerManager
         }
     }
 
+    bool IsClientAllowed(PlayerBase player)
+    {
+        if (m_AllowAnyClient)
+            return true;
+        if (!player)
+            return false;
+        PlayerIdentity id = player.GetIdentity();
+        if (!id)
+            return false;
+        string plain = id.GetPlainId();
+        string hashed = id.GetId();
+        for (int i = 0; i < m_AdminIds.Count(); i++)
+        {
+            string entry = m_AdminIds.Get(i);
+            if (entry == plain || entry == hashed)
+                return true;
+        }
+        return false;
+    }
+
     void BindClientPlayer(PlayerBase player, float exportInterval)
     {
         if (!player)
             return;
+        if (!IsClientAllowed(player))
+        {
+            Print("[DayZAIPuppet] Refused puppet bind for non-allowlisted client identity");
+            AIStateExporter.ExportDisconnected();
+            return;
+        }
 
         if (m_AIPlayer && m_AIPlayer != player && m_SpawnedStandalone)
         {
@@ -113,6 +146,82 @@ class AIPlayerManager
         return m_AIPlayer;
     }
 
+    void ApplyAdminConfig(AIConfigData cfg)
+    {
+        if (!cfg)
+            return;
+        m_BridgeEnabled = cfg.bridgeEnabled;
+        m_AllowAnyClient = cfg.allowAnyClient;
+        m_AdminIds.Clear();
+        if (cfg.allowedIds)
+        {
+            for (int i = 0; i < cfg.allowedIds.Count(); i++)
+                m_AdminIds.Insert(cfg.allowedIds.Get(i));
+        }
+        m_MaxCommandDistance = cfg.maxCommandDistance;
+        if (m_MaxCommandDistance < 5.0)
+            m_MaxCommandDistance = 5.0;
+        if (m_MaxCommandDistance > 200.0)
+            m_MaxCommandDistance = 200.0;
+        m_AutoEscapeWater = cfg.autoEscapeWater;
+        m_LogCommands = cfg.logCommands;
+    }
+
+    void StartAdminConfigLoop()
+    {
+        if (!m_ConfigTimer)
+            m_ConfigTimer = new Timer(CALL_CATEGORY_SYSTEM);
+        m_ConfigTimer.Run(5.0, this, "ReloadAdminConfig", NULL, true);
+        Print("[DayZAIPuppet] Admin config hot-reload loop started (5s interval)");
+    }
+
+    void ReloadAdminConfig()
+    {
+        string configPath = "$profile:DayZAIPuppet/config.json";
+        if (!FileExist(configPath))
+            return;
+        AIConfigData cfg = new AIConfigData();
+        JsonFileLoader<AIConfigData>.JsonLoadFile(configPath, cfg);
+        bool oldEnabled = m_BridgeEnabled;
+        ApplyAdminConfig(cfg);
+        if (oldEnabled != m_BridgeEnabled)
+        {
+            Print("[DayZAIPuppet] Admin hot-reload changed bridgeEnabled to " + m_BridgeEnabled.ToString());
+            if (!m_BridgeEnabled)
+                AIStateExporter.ExportDisconnected();
+        }
+    }
+
+    float ClampCommandMeters(float v)
+    {
+        if (v > m_MaxCommandDistance)
+            return m_MaxCommandDistance;
+        if (v < -m_MaxCommandDistance)
+            return -m_MaxCommandDistance;
+        return v;
+    }
+
+    float BestLandBearing(vector pos)
+    {
+        float bestB = 0.0;
+        float bestScore = -999999.0;
+        for (int i = 0; i < 8; i++)
+        {
+            float b = i * 45.0;
+            float dirX = SinDeg(b);
+            float dirZ = CosDeg(b);
+            float sy12 = GetGame().SurfaceY(pos[0] + dirX * 12.0, pos[2] + dirZ * 12.0);
+            float sy24 = GetGame().SurfaceY(pos[0] + dirX * 24.0, pos[2] + dirZ * 24.0);
+            float score = sy12 + sy24;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestB = b;
+            }
+        }
+        return bestB;
+    }
+
     void StartStateExport(float intervalSec)
     {
         m_ExportInterval = intervalSec;
@@ -152,7 +261,7 @@ class AIPlayerManager
         for (int i = 0; i < count && i < players.Count(); i++)
         {
             PlayerBase pb = PlayerBase.Cast(players.Get(i));
-            if (pb && pb.GetIdentity())
+            if (pb && pb.GetIdentity() && IsClientAllowed(pb))
             {
                 Print("[DayZAIPuppet] Watcher found connected player; binding");
                 BindClientPlayer(pb, m_ExportInterval);
@@ -592,8 +701,15 @@ class AIPlayerManager
     bool SafeGroundStep(float tx, float tz, float curY, out float outY)
     {
         float sy = GetGame().SurfaceY(tx, tz);
-        if (sy < 1.2)
+        if (curY < 1.2)
+        {
+            if (sy < curY - 0.1)
+                return false;
+        }
+        else if (sy < 1.2)
+        {
             return false;
+        }
         if (curY - sy > 3.5)
             return false;
         if (sy - curY > 4.5)
@@ -607,6 +723,14 @@ class AIPlayerManager
         if (!m_AIPlayer)
             return;
 
+        if (!m_BridgeEnabled)
+        {
+            m_MoveRemaining = 0.0;
+            m_StrafeRemaining = 0.0;
+            m_TargetBearing = -1.0;
+            return;
+        }
+
         string cmdPath = "$profile:DayZAIPuppet/command.json";
         if (FileExist(cmdPath))
         {
@@ -615,7 +739,8 @@ class AIPlayerManager
             if (data.seq != m_LastCommandSeq)
             {
                 m_LastCommandSeq = data.seq;
-                Print("[DayZAIPuppet] Bridge cmd seq=" + data.seq + " action=" + data.action + " dist=" + data.distance + " right=" + data.right + " yaw=" + data.yaw_delta + " param=" + data.param);
+                if (m_LogCommands)
+                    Print("[DayZAIPuppet] Bridge cmd seq=" + data.seq + " action=" + data.action + " dist=" + data.distance + " right=" + data.right + " yaw=" + data.yaw_delta + " param=" + data.param);
                 if (data.action == "stop")
                 {
                     m_MoveRemaining = 0.0;
@@ -672,10 +797,18 @@ class AIPlayerManager
                         vector turned = RotateForwardYaw(m_AIPlayer.GetDirection(), data.yaw_delta);
                         m_AIPlayer.SetDirection(turned);
                     }
-                    m_MoveRemaining = data.distance;
-                    m_StrafeRemaining = data.right;
+                    m_MoveRemaining = ClampCommandMeters(data.distance);
+                    m_StrafeRemaining = ClampCommandMeters(data.right);
                 }
             }
+        }
+
+        if (m_AutoEscapeWater && m_AIPlayer.GetPosition()[1] < 1.1)
+        {
+            float escapeB = BestLandBearing(m_AIPlayer.GetPosition());
+            m_TargetBearing = escapeB;
+            m_MoveRemaining = 16.0;
+            m_LastResult = "auto water escape heading to higher ground (bearing " + Math.Round(escapeB).ToString() + ")";
         }
 
         if (m_TargetBearing >= 0.0)

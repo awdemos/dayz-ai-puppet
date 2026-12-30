@@ -35,6 +35,9 @@ modded class MissionServer
             Print("[DayZAIPuppet] Created default config at " + configPath);
         }
 
+        AIPlayerManager.GetInstance().ApplyAdminConfig(config);
+        AIPlayerManager.GetInstance().StartAdminConfigLoop();
+
         if (m_AISpawnStandalone)
         {
             vector pos = m_AISpawnPosition;
@@ -96,10 +99,4 @@ modded class MissionServer
     }
 }
 
-class AIConfigData
-{
-    vector spawnPosition = "6600 0 2600";
-    float exportInterval = 2.0;
-    bool initialGear = true;
-    bool spawnStandalone = false;
-}
+
