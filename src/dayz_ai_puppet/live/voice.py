@@ -258,6 +258,14 @@ class VoiceSystem:
             raise RuntimeError("virtual voice source missing after remap load-module")
 
     def route_dayz_mic(self) -> bool:
+        try:
+            return self._route_dayz_mic_inner()
+        except Exception as e:
+            self.error_log.append(f"route_dayz_mic error: {e}")
+            self.mic_routed = False
+            return False
+
+    def _route_dayz_mic_inner(self) -> bool:
         blocks = _pactl("list", "source-outputs")
         so_indices = parse_block_indices(blocks, "Source Output #", 'application.name = "DayZ"')
         if not so_indices:
@@ -340,7 +348,10 @@ class VoiceSystem:
             self.stt_ready = True
             self._threads.append(threading.Thread(target=self._capture_loop, daemon=True))
             self._threads.append(threading.Thread(target=self._stt_loop, daemon=True))
-        self.route_dayz_mic()
+        try:
+            self.route_dayz_mic()
+        except Exception as e:
+            self.error_log.append(f"initial route_dayz_mic failed: {e}")
         self.ready.set()
 
     def start_background(self, listen: bool = True) -> None:
@@ -351,8 +362,10 @@ class VoiceSystem:
     def _bg_start_safe(self, listen: bool) -> None:
         try:
             self.start_workers(listen=listen)
-        except Exception as e:
-            self.error_log.append(str(e))
+        except BaseException as e:
+            self.error_log.append(f"voice startup failed: {type(e).__name__}: {e}")
+        finally:
+            self.ready.set()
 
     def speak(self, text: str) -> dict[str, Any]:
         text = " ".join(str(text or "").split()).strip()

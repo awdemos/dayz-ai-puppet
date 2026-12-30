@@ -145,8 +145,17 @@ class WindowManager:
     def click_in_window(self, wid: int, rx: int, ry: int) -> None:
         subprocess.run(
             [
-                self._tool, "mousemove", "--window", str(wid), str(int(rx)), str(int(ry)),
-                "click", "1",
+                self._tool,
+                "mousemove",
+                "--window",
+                str(wid),
+                str(int(rx)),
+                str(int(ry)),
+                "click",
+                "1",
             ],
-            capture_output=True, text=True, timeout=8, env=self._env,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            env=self._env,
         )

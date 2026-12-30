@@ -114,43 +114,50 @@ class LiveRuntime:
         except Exception:
             pass
 
-    def _write_status(self, gs: Any = None, mode: str = "") -> None:
-        try:
-            st: dict[str, Any] = {
-                "ts": round(time.time(), 3),
-                "mode": mode,
-                "running": self._running,
-                "voice_enabled": bool(self.settings.voice_enabled),
-                "last_policy_reason": self.last_policy_reason,
-                "last_llm_action": self.last_llm_action,
-            }
-            if gs is not None:
-                st.update(
-                    {
-                        "connected": gs.connected,
-                        "health": round(float(gs.health), 1),
-                        "energy": round(float(gs.energy), 1),
-                        "water": round(float(gs.water), 1),
-                        "position": [round(float(v), 1) for v in gs.position],
-                        "hands_item": gs.hands_item,
-                        "zombies_killed": gs.zombies_killed,
-                        "move_remaining": round(float(gs.move_remaining), 2),
-                        "last_action_result": gs.last_action_result,
-                    }
-                )
-            if self.voice is not None:
-                st["voice"] = {
-                    "ready": self.voice.ready.is_set(),
-                    "mic_routed": self.voice.mic_routed,
-                    "speaking": self.voice.is_speaking.is_set(),
-                    "speak_count": self.voice.speak_count,
-                    "stt_count": self.voice.stt_count,
-                    "last_spoken": self.voice.last_spoken,
-                    "last_heard": self.voice.last_heard,
-                    "errors": self.voice.error_log[-4:],
+    def build_status(self) -> dict[str, Any]:
+        gs = getattr(self, "_current_gs", None)
+        st: dict[str, Any] = {
+            "ts": round(time.time(), 3),
+            "mode": getattr(self, "_last_mode", ""),
+            "running": self._running,
+            "voice_enabled": bool(self.settings.voice_enabled),
+            "last_policy_reason": self.last_policy_reason,
+            "last_llm_action": self.last_llm_action,
+        }
+        if gs is not None:
+            st.update(
+                {
+                    "connected": gs.connected,
+                    "health": round(float(gs.health), 1),
+                    "energy": round(float(gs.energy), 1),
+                    "water": round(float(gs.water), 1),
+                    "position": [round(float(v), 1) for v in gs.position],
+                    "hands_item": gs.hands_item,
+                    "zombies_killed": gs.zombies_killed,
+                    "move_remaining": round(float(gs.move_remaining), 2),
+                    "last_action_result": gs.last_action_result,
                 }
+            )
+        if self.voice is not None:
+            st["voice"] = {
+                "ready": self.voice.ready.is_set(),
+                "mic_routed": self.voice.mic_routed,
+                "speaking": self.voice.is_speaking.is_set(),
+                "speak_count": self.voice.speak_count,
+                "stt_count": self.voice.stt_count,
+                "last_spoken": self.voice.last_spoken,
+                "last_heard": self.voice.last_heard,
+                "errors": self.voice.error_log[-5:],
+            }
+        return st
+
+    def _write_status(self, gs: Any = None, mode: str = "") -> None:
+        if gs is not None:
+            self._current_gs = gs
+        self._last_mode = mode
+        st = self.build_status()
+        try:
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
-            self._last_status = st
             tmp = self.status_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(st, indent=2, ensure_ascii=False))
             tmp.replace(self.status_path)
@@ -206,13 +213,20 @@ class LiveRuntime:
             unit = f"dayz-client-launch-{int(time.time())}.service"
             subprocess.run(
                 [
-                    "systemctl", "--user", "reset-failed", unit,
+                    "systemctl",
+                    "--user",
+                    "reset-failed",
+                    unit,
                 ],
-                capture_output=True, timeout=5,
+                capture_output=True,
+                timeout=5,
             )
             subprocess.Popen(
                 [
-                    "systemd-run", "--user", f"--unit={unit}", "--collect",
+                    "systemd-run",
+                    "--user",
+                    f"--unit={unit}",
+                    "--collect",
                     str(SERVER_DIR / "start-client.sh"),
                 ],
                 cwd=str(SERVER_DIR),
@@ -331,7 +345,7 @@ class LiveRuntime:
 
         self.admin = AdminServer(
             self.settings.admin_port,
-            lambda: self._last_status,
+            self.build_status,
             lambda txt: self.dialogue.enqueue_say(txt) if self.dialogue else None,
             lambda prm: self.dialogue.enqueue_greeting(prm) if self.dialogue else None,
             _test_player,
