@@ -229,6 +229,14 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def resolve_mentioned_bot(text: str, name_to_id: dict[str, str]) -> str:
+    low = str(text or "").lower()
+    for name_low, bid in name_to_id.items():
+        if re.search(r"\b" + re.escape(name_low) + r"\b", low):
+            return bid
+    return ""
+
+
 def select_social_candidate(
     entries: list[dict[str, Any]],
     my_id: str,
@@ -700,6 +708,9 @@ class BotSupervisor:
                 if bid == to_bot or ag.name.lower() == to_bot.lower():
                     to_id = bid
                     break
+        if not to_id:
+            name_map = {ag.name.split("_")[0].lower(): bid for bid, ag in self.agents.items()}
+            to_id = resolve_mentioned_bot(text, name_map)
         try:
             x = float(data.get("x", 0.0) or 0.0)
             z = float(data.get("z", 0.0) or 0.0)
@@ -731,7 +742,9 @@ class BotSupervisor:
             if not text:
                 continue
             pos = [float(_arr(data, "xs", i, 0.0)), 6.0, float(_arr(data, "zs", i, 0.0))]
-            self.feed.post(sender, name, text, to_id="", pos=pos, kind="human_chat")
+            name_map = {ag.name.split("_")[0].lower(): bid for bid, ag in self.agents.items()}
+            target_bot_id = resolve_mentioned_bot(text, name_map)
+            self.feed.post(sender, name, text, to_id=target_bot_id, pos=pos, kind="human_chat")
             self._pos_by_id[sender] = (pos[0], pos[1], pos[2])
             self._label_by_id[sender] = name
             log.info("In-game human chat %s: %s", name, text)

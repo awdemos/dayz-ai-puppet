@@ -8,6 +8,7 @@ from dayz_ai_puppet.bots.runtime import (
     load_manifest,
     parse_batch_agents,
     parse_nearby_players,
+    resolve_mentioned_bot,
     select_social_candidate,
 )
 from dayz_ai_puppet.config import Settings
@@ -386,3 +387,9 @@ def test_human_message_prioritized_over_bot_proposals_and_chat():
         entries, "bot1", (0, 0, 0), set(), False, False, 20.0, human_ok=True
     )
     assert c is not None and c["bot_id"] == "human_77"
+
+
+def test_resolve_mentioned_bot_by_name():
+    names = {"ember": "bot1", "breeze": "bot2"}
+    assert resolve_mentioned_bot("Hey Ember can we trade?", names) == "bot1"
+    assert resolve_mentioned_bot("hi everyone", names) == ""
