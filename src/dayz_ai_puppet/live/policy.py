@@ -81,6 +81,34 @@ def parse_ground_item(text: str) -> GroundItem | None:
     return GroundItem(m.group(1).strip(), float(m.group(2)), b)
 
 
+def parse_nearby_threats(gs: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for e in getattr(gs, "nearby_entities", None) or []:
+        if isinstance(e, dict) and e.get("type") and "distance" in e:
+            out.append(
+                {
+                    "type": str(e.get("type")),
+                    "distance": float(e.get("distance", 999)),
+                    "bearing": float(e.get("bearing", 0.0)),
+                }
+            )
+    for s in getattr(gs, "nearby_targets", None) or []:
+        m = re.match(
+            r"^(Zombie|Player)\s*\((\d+(?:\.\d+)?)m\s+([A-Z]{1,2})\)$",
+            str(s).strip(),
+            re.I,
+        )
+        if m and m.group(3).upper() in COMPASS_BEARINGS:
+            out.append(
+                {
+                    "type": m.group(1).capitalize(),
+                    "distance": float(m.group(2)),
+                    "bearing": COMPASS_BEARINGS[m.group(3).upper()],
+                }
+            )
+    return out
+
+
 def parse_ground_items(raw: list[str]) -> list[GroundItem]:
     out = []
     for s in raw or []:
@@ -199,25 +227,20 @@ class SurvivalPolicy:
         if not getattr(gs, "connected", False) or gs.health <= 0:
             return PolicyDecision(reason="disconnected_or_dead")
 
+        threats = parse_nearby_threats(gs)
         social = None
         players = [
-            e
-            for e in (gs.nearby_entities or [])
-            if str(e.get("type", "")).lower() == "player" and float(e.get("distance", 999)) <= 35.0
+            e for e in threats if e["type"].lower() == "player" and e["distance"] <= 35.0
         ]
         if players:
-            nearest_p = min(players, key=lambda e: float(e.get("distance", 999)))
-            social = nearest_p
+            social = min(players, key=lambda e: e["distance"])
 
         inv = set(gs.inventory or [])
         hands = (gs.hands_item or "").lower()
 
         if speaking:
             close_z = [
-                e
-                for e in (gs.nearby_entities or [])
-                if str(e.get("type", "")).lower() == "zombie"
-                and float(e.get("distance", 999)) <= 3.0
+                e for e in threats if e["type"].lower() == "zombie" and e["distance"] <= 3.0
             ]
             if close_z and self._due("speak_defend", 4.0):
                 return PolicyDecision(
@@ -229,19 +252,19 @@ class SurvivalPolicy:
             return PolicyDecision(reason="speaking_hold", social_player=social)
         self._speech_stop_sent = False
 
-        if (gs.bleeding or gs.health < 55.0) and (inv & MED_CLASSES) and self._due("heal", 12.0):
-            return PolicyDecision(action={"action": "heal", "params": {}}, reason="heal")
+        blood = float(getattr(gs, "blood", 5000.0) or 5000.0)
+        if (gs.bleeding or blood < 4400.0 or gs.health < 65.0) and (inv & MED_CLASSES):
+            if self._due("heal", 5.0):
+                return PolicyDecision(action={"action": "heal", "params": {}}, reason="heal_bleed")
         if gs.water < 300.0 and (inv & DRINK_CLASSES) and self._due("drink", 15.0):
             return PolicyDecision(action={"action": "drink", "params": {}}, reason="drink")
         if gs.energy < 300.0 and (inv & FOOD_CLASSES) and self._due("eat", 15.0):
             return PolicyDecision(action={"action": "eat", "params": {}}, reason="eat")
 
         close_zombies = [
-            e
-            for e in (gs.nearby_entities or [])
-            if str(e.get("type", "")).lower() == "zombie" and float(e.get("distance", 999)) <= 5.0
+            e for e in threats if e["type"].lower() == "zombie" and e["distance"] <= 7.0
         ]
-        if close_zombies and self._due("defend", 4.0):
+        if close_zombies and self._due("defend", 2.2):
             if not hands or hands in {c.lower() for c in FOOD_DRINK_CLASSES}:
                 return PolicyDecision(
                     action={"action": "equip", "params": {}}, reason="equip_threat"

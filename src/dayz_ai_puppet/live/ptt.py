@@ -168,3 +168,15 @@ class WindowManager:
             timeout=8,
             env=self._env,
         )
+
+    def click_held_in_window(self, wid: int, rx: int, ry: int, hold_s: float = 0.15) -> None:
+        self._run("mousemove", "--window", str(wid), str(int(rx)), str(int(ry)))
+        time.sleep(0.08)
+        self._run("mousedown", "1")
+        time.sleep(hold_s)
+        self._run("mouseup", "1")
+
+    def press_key_held(self, key: str, hold_s: float = 0.15) -> None:
+        self.key_down_key(key)
+        time.sleep(hold_s)
+        self.key_up_key(key)

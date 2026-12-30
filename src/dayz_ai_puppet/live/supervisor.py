@@ -298,6 +298,7 @@ class LiveRuntime:
         started = time.time()
         last_play_click = 0.0
         last_launch_ts = 0.0
+        last_menu_click = 0.0
         live_game_first_seen = 0.0
 
         def _launch_client_unit() -> None:
@@ -355,10 +356,22 @@ class LiveRuntime:
             lw = self.wm.find_launcher_window()
 
             if live_game:
+                wid = self.wm.find_dayz_window()
+                if wid is not None and time.monotonic() - last_menu_click > 12.0:
+                    self._placed_window = False
+                    action_taken = self._recover_main_menu(wid)
+                    if action_taken != "none":
+                        last_menu_click = time.monotonic()
+                        self._audit(
+                            {
+                                "ts": round(time.time(), 3),
+                                "event": f"main_menu_{action_taken}_click",
+                            }
+                        )
                 if live_game_first_seen == 0.0:
                     live_game_first_seen = time.monotonic()
-                elif time.monotonic() - live_game_first_seen > 180.0:
-                    log.warning("Client running >180s without server bind; restarting client")
+                elif time.monotonic() - live_game_first_seen > 240.0:
+                    log.warning("Client running >240s without server bind; restarting client")
                     cleanup_stale_dayz_client_processes()
                     live_game_first_seen = 0.0
                     last_launch_ts = time.monotonic()
@@ -434,16 +447,75 @@ class LiveRuntime:
             log.debug("play button detection fallback: %s", exc)
         return fallback
 
+    def _grab_window_image(self, wid: int, name: str) -> Any:
+        from PIL import Image
+
+        shot = (
+            self.voice.work_dir / name
+            if self.voice
+            else Path(f"/tmp/{name}")
+        )
+        r = subprocess.run(
+            ["/usr/bin/import", "-display", self.wm.display, "-window", str(wid), str(shot)],
+            capture_output=True,
+            timeout=15,
+            env=dict(os.environ, DISPLAY=self.wm.display),
+        )
+        if r.returncode != 0 or not shot.exists():
+            return None
+        return Image.open(shot).convert("RGB")
+
+    def _recover_main_menu(self, wid: int) -> str:
+        im = self._grab_window_image(wid, "menu-check.png")
+        if im is None:
+            return "none"
+        w, h = im.size
+        red_ok: list[tuple[int, int]] = []
+        for y in range(int(h * 0.45), int(h * 0.65), 3):
+            for x in range(int(w * 0.32), int(w * 0.68), 3):
+                rr, gg, bb = im.getpixel((x, y))
+                if rr > 170 and gg < 70 and bb < 70 and rr - max(gg, bb) > 110:
+                    red_ok.append((x, y))
+        self.wm.focus_window_id(wid)
+        time.sleep(0.3)
+        if len(red_ok) >= 20:
+            cx = sorted(p[0] for p in red_ok)[len(red_ok) // 2]
+            cy = sorted(p[1] for p in red_ok)[len(red_ok) // 2]
+            self.wm.click_held_in_window(wid, cx, cy, 0.18)
+            time.sleep(1.0)
+            return "ok"
+
+        bright_play = 0
+        for y in range(int(h * 0.81), int(h * 0.86), 2):
+            for x in range(int(w * 0.78), int(w * 0.88), 2):
+                rr, gg, bb = im.getpixel((x, y))
+                if rr > 140 and gg > 140 and bb > 140 and max(rr, gg, bb) - min(rr, gg, bb) < 25:
+                    bright_play += 1
+        if bright_play >= 25:
+            self.wm.click_held_in_window(wid, int(w * 0.83), int(h * 0.84), 0.18)
+            time.sleep(1.0)
+            return "play"
+        return "none"
+
     def _handle_dead(self, gs: Any) -> None:
         now = time.monotonic()
-        if now - self._last_dead_attempt < 15.0:
+        if not hasattr(self, "_dead_first_seen") or self._dead_first_seen == 0.0:
+            self._dead_first_seen = now
+        if now - self._dead_first_seen < 5.0:
+            return
+        if now - self._last_dead_attempt < 9.0:
             return
         self._last_dead_attempt = now
         wid = self.wm.find_dayz_window()
         if wid is None:
             return
         self.wm.focus_window_id(wid)
-        self.wm.press_key("Return")
+        time.sleep(0.2)
+        self.wm.press_key_held("Escape", 0.2)
+        time.sleep(0.8)
+        w, h = self.wm.window_size(wid)
+        self.wm.click_held_in_window(wid, int(w * 0.84), int(h * 0.84), 0.2)
+        self._audit({"ts": round(time.time(), 3), "event": "dead_respawn_click"})
 
     def _on_speech_start(self) -> None:
         try:
@@ -508,7 +580,10 @@ class LiveRuntime:
                     break
                 loop_t0 = time.monotonic()
                 gs = self.bridge.get_state()
+                if gs.connected and gs.health > 0:
+                    self._dead_first_seen = 0.0
                 if not gs.connected:
+                    self._dead_first_seen = 0.0
                     self.ensure_server()
                     self.ensure_client()
                     continue
