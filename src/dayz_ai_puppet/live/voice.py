@@ -68,6 +68,8 @@ def parse_block_indices(text: str, header: str, needle: str) -> list[int]:
 
 
 def clean_speech_text(text: str) -> str:
+    import zlib
+
     t = " ".join(str(text or "").split()).strip(" '\"")
     low = t.lower().strip(" .,!")
     boilerplate = (
@@ -77,6 +79,9 @@ def clean_speech_text(text: str) -> str:
         "amara.org",
         "please subscribe",
         "thank you for listening",
+        "come unto me",
+        "heavy laden",
+        "in the lord",
     )
     if any(b in low for b in boilerplate):
         return ""
@@ -85,9 +90,14 @@ def clean_speech_text(text: str) -> str:
     letters = sum(1 for c in low if c.isalpha())
     if letters < 3:
         return ""
-    m = re.search(r"\b(\w+)\b(?:\s+\1\b){3,}", low)
-    if m:
+    if re.search(r"\b(\w+)\b(?:\s+\1\b){2,}", low):
         return ""
+    if re.search(r"\b(\w+(?:\s+\w+){1,3})\b(?:[,.!?]+\s*|\s+)\1\b", low):
+        return ""
+    if len(t) > 24:
+        comp_ratio = len(t.encode("utf-8")) / max(1, len(zlib.compress(t.encode("utf-8"))))
+        if comp_ratio > 2.5:
+            return ""
     return t
 
 
@@ -188,7 +198,7 @@ class VoiceSystem:
     def __init__(
         self,
         settings: Any,
-        on_speech: Callable[[str], None] | None = None,
+        on_speech: Callable[..., None] | None = None,
         on_speech_start: Callable[[], None] | None = None,
         status_file: str = "",
     ) -> None:
@@ -523,7 +533,7 @@ class VoiceSystem:
                         break
                     samples = memoryview(chunk).cast("h")
                     rms = math.sqrt(sum(float(v) * v for v in samples) / max(1, len(samples)))
-                    threshold = max(420.0, noise_floor * 3.0)
+                    threshold = max(550.0, noise_floor * 3.2)
                     threshold = min(threshold, 8000.0)
 
                     if not in_speech:
@@ -548,7 +558,7 @@ class VoiceSystem:
                             utterance_bytes = b"".join(buf)
                             in_speech = False
                             buf = []
-                            if 0.6 <= dur_s <= 14.0 and not self.is_speaking.is_set():
+                            if 1.2 <= dur_s <= 14.0 and not self.is_speaking.is_set():
                                 self.inject_pcm_samples(utterance_bytes, priority=False)
                             preroll_dq.clear()
                 proc.terminate()
@@ -559,7 +569,7 @@ class VoiceSystem:
     def inject_pcm_samples(self, pcm: bytes, priority: bool = True) -> bool:
         if len(pcm) < 16000:
             return False
-        item = (pcm, time.monotonic())
+        item = (pcm, time.monotonic(), priority)
         try:
             self._utt_q.put_nowait(item)
             return True
@@ -604,12 +614,12 @@ class VoiceSystem:
     def _stt_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
-                pcm, ts = self._utt_q.get(timeout=0.5)
+                pcm, ts, priority = self._utt_q.get(timeout=0.5)
             except queue.Empty:
                 continue
             if time.monotonic() - ts > 40.0 or self.stt is None:
                 continue
-            if self.is_speaking.is_set():
+            if self.is_speaking.is_set() and not priority:
                 continue
             pcm_file = self.work_dir / f"seg-{uuid.uuid4().hex[:8]}.s16"
             pcm_file.write_bytes(pcm)
@@ -628,6 +638,8 @@ class VoiceSystem:
                 self._record("heard", text)
                 if self.on_speech is not None:
                     try:
+                        self.on_speech(text, priority)
+                    except TypeError:
                         self.on_speech(text)
                     except Exception:
                         pass
