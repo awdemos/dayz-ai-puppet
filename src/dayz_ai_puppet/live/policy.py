@@ -132,11 +132,56 @@ class WaypointDirector:
 class SurvivalPolicy:
     """Priority arbiter. LLM consulted only on non-reflex strategic ticks."""
 
+    JUNK_TOKENS = (
+        "radiator",
+        "tire",
+        "wheel",
+        "sparkplug",
+        "glowstick",
+        "chemlight",
+        "car battery",
+        "headlight",
+        "mirror",
+        "hose",
+    )
+
     def __init__(self, planner_min_interval_s: float = 7.0) -> None:
         self.planner_min_interval_s = planner_min_interval_s
         self._cooldowns: dict[str, float] = {}
         self._last_llm_time = 0.0
         self._speech_stop_sent = False
+        self._anchor_pos: tuple[float, float] | None = None
+        self._anchor_ts = 0.0
+        self._blocked_hits = 0
+        self._last_blocked_inc_ts = 0.0
+        self._last_move_bearing = 0.0
+        self._escape_until = 0.0
+        self._escape_bearing = 0.0
+        self._escape_offsets = [115.0, -115.0, 155.0, -155.0, 180.0, 70.0, -70.0]
+        self._escape_idx = 0
+
+    def _is_stuck(self, gs: Any, now: float) -> bool:
+        pos = gs.position
+        xy = (float(pos[0]), float(pos[2]))
+        if self._anchor_pos is None:
+            self._anchor_pos = xy
+            self._anchor_ts = now
+            return False
+        moved = ((xy[0] - self._anchor_pos[0]) ** 2 + (xy[1] - self._anchor_pos[1]) ** 2) ** 0.5
+        if moved >= 2.5:
+            self._anchor_pos = xy
+            self._anchor_ts = now
+            self._blocked_hits = 0
+            return False
+        result = str(getattr(gs, "last_action_result", "") or "")
+        if "blocked" in result.lower():
+            if now - self._last_blocked_inc_ts > 1.5:
+                self._last_blocked_inc_ts = now
+                self._blocked_hits += 1
+        else:
+            self._blocked_hits = 0
+        stagnant_s = now - self._anchor_ts
+        return self._blocked_hits >= 2 or stagnant_s > 11.0
 
     def _due(self, name: str, interval_s: float) -> bool:
         now = time.monotonic()
@@ -212,6 +257,45 @@ class SurvivalPolicy:
                 )
             return PolicyDecision(reason="tracked_pursuit")
 
+        now_m = time.monotonic()
+        if now_m < self._escape_until:
+            if gs.move_remaining < 3.0 and self._due("escape_step", 2.0):
+                self._last_move_bearing = self._escape_bearing
+                return PolicyDecision(
+                    action={
+                        "action": "move",
+                        "params": {
+                            "forward": 1.0,
+                            "duration": 4.0,
+                            "heading_bearing": round(self._escape_bearing, 1),
+                        },
+                    },
+                    reason="escape_obstacle",
+                    social_player=social,
+                )
+            return PolicyDecision(reason="escaping_obstacle", social_player=social)
+
+        if self._is_stuck(gs, now_m) and gs.move_remaining < 4.0:
+            offset = self._escape_offsets[self._escape_idx % len(self._escape_offsets)]
+            self._escape_idx += 1
+            self._escape_bearing = (self._last_move_bearing + offset) % 360.0
+            self._escape_until = now_m + 6.5
+            self._anchor_pos = (float(gs.position[0]), float(gs.position[2]))
+            self._anchor_ts = now_m
+            self._blocked_hits = 0
+            return PolicyDecision(
+                action={
+                    "action": "move",
+                    "params": {
+                        "forward": 1.0,
+                        "duration": 4.0,
+                        "heading_bearing": round(self._escape_bearing, 1),
+                    },
+                },
+                reason=f"escape_start_{int(self._escape_bearing)}",
+                social_player=social,
+            )
+
         items = parse_ground_items(gs.nearby_items)
         keep_tokens = (
             "knife",
@@ -237,6 +321,8 @@ class SurvivalPolicy:
 
         def useful(gi: GroundItem) -> bool:
             ln = gi.name.lower()
+            if any(j in ln for j in self.JUNK_TOKENS):
+                return False
             if gi.name in inv and not any(t in ln for t in keep_tokens[:10]):
                 return False
             return True
@@ -258,6 +344,7 @@ class SurvivalPolicy:
             if mid_loot:
                 target = min(mid_loot, key=lambda g: g.distance_m)
                 dist = max(5.0, target.distance_m - 8.0)
+                self._last_move_bearing = target.bearing_deg
                 return PolicyDecision(
                     action={
                         "action": "move",
@@ -271,6 +358,7 @@ class SurvivalPolicy:
                 )
         if waypoint is not None and gs.move_remaining < 2.0 and self._due("travel", 4.0):
             b, _wdist, wname = waypoint
+            self._last_move_bearing = b
             return PolicyDecision(
                 action={
                     "action": "move",

@@ -43,12 +43,13 @@ def main() -> None:
                 temperature=0,
                 condition_on_previous_text=False,
                 without_timestamps=True,
-                no_speech_threshold=0.6,
-                logprob_threshold=-1.0,
+                no_speech_threshold=0.45,
+                logprob_threshold=-0.8,
+                compression_ratio_threshold=2.1,
             )
             parts = []
             for seg in result.get("segments", []):
-                if seg.get("no_speech_prob", 0.0) < 0.65 and seg.get("avg_logprob", -1.0) > -1.2:
+                if seg.get("no_speech_prob", 0.0) < 0.5 and seg.get("avg_logprob", -1.0) > -0.75:
                     t = (seg.get("text") or "").strip()
                     if t:
                         parts.append(t)

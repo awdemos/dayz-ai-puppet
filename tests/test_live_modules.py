@@ -243,3 +243,33 @@ def test_voice_speak_xtest_order(tmp_path):
     assert res["ok"] is True
     assert calls[0] == ("down", "o") and calls[-1] == ("up", "o")
     assert vs.speak_count == 1 and vs.last_spoken == "Hello player nearby"
+
+
+def test_policy_skips_junk_loot_and_escapes_when_stuck():
+    from unittest.mock import patch
+
+    p = SurvivalPolicy(planner_min_interval_s=5.0)
+    t = [1000.0]
+    p._last_llm_time = 1000.0
+    gs = GameState(
+        connected=True,
+        health=100.0,
+        position=[100.0, 6.0, 100.0],
+        move_remaining=0.0,
+        nearby_items=["CarRadiator (12m SW)"],
+        last_action_result="move blocked by water/steep terrain ahead",
+    )
+    p._last_move_bearing = 225.0
+    with patch("dayz_ai_puppet.live.policy.time.monotonic", side_effect=lambda: t[0]):
+        d0 = p.step(gs, waypoint=(90.0, 500.0, "Town"))
+        assert "CarRadiator" not in d0.reason
+        t[0] += 2.0
+        p.step(gs, waypoint=(90.0, 500.0, "Town"))
+        t[0] += 2.0
+        d1 = p.step(gs, waypoint=(90.0, 500.0, "Town"))
+        assert d1.action is not None and d1.action["action"] == "move"
+        assert "escape" in d1.reason
+        assert d1.action["params"]["heading_bearing"] != 90.0
+        t[0] += 0.5
+        d2 = p.step(gs, waypoint=(90.0, 500.0, "Town"))
+        assert "escape" in d2.reason and not d2.ask_llm
