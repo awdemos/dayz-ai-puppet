@@ -308,7 +308,7 @@ class AIServerBots
                     if (toId == "Frost" && hp == AIPlayerManager.GetInstance().GetAIPlayer())
                         tagMatch = true;
                     if (tagMatch)
-                        GetGame().ChatMP(hp, line, "colorFriendly");
+                        hp.MessageStatus(line);
                 }
             }
             else if (bpb)
@@ -330,7 +330,7 @@ class AIServerBots
                         float dz = hpos[2] - bpos[2];
                         if (Math.Sqrt(dx * dx + dz * dz) <= 100.0)
                         {
-                            GetGame().ChatMP(hp2, line, "colorFriendly");
+                            hp2.MessageStatus(line);
                             sent++;
                         }
                     }
