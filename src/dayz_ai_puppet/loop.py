@@ -290,7 +290,7 @@ class DayZAILoop:
         for e in gs.nearby_entities:
             if str(e.get("type", "")).lower() == "zombie":
                 dist = float(e.get("distance", 999.0))
-                if dist <= 3.2 and self._coach_due("attack", 3.5):
+                if dist <= 3.5 and self._coach_due("attack", 2.5):
                     if gs.stance != "stand":
                         self._send_server_command("stance", param="stand")
                     hands = (gs.hands_item or "").lower()
