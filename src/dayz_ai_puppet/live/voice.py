@@ -523,7 +523,7 @@ class VoiceSystem:
                         break
                     samples = memoryview(chunk).cast("h")
                     rms = math.sqrt(sum(float(v) * v for v in samples) / max(1, len(samples)))
-                    threshold = max(240.0, noise_floor * 2.8)
+                    threshold = max(420.0, noise_floor * 3.0)
                     threshold = min(threshold, 8000.0)
 
                     if not in_speech:

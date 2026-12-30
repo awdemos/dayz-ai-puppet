@@ -32,7 +32,8 @@ PLANNER_PROMPT = (
     "You are the strategic planner for an AI survivor playing DayZ live.\n"
     'Return ONLY one JSON object: {"thought":"short reason","action":"<name>","params":{...}}\n'
     "Allowed actions:\n"
-    '- move: {"forward":1,"duration":2-6} (walks forward along steering bearing; forward 0.5-1.0)\n'
+    '- move: {"forward":0.8,"duration":3-5,"heading_bearing":0-360} '
+    "(walks along absolute compass bearing; prefer this over look when stuck)\n"
     '- look: {"yaw":-120..120} (turn relative in degrees)\n'
     "- stop: {}\n"
     '- stance: {"stance":"stand|crouch|prone"}\n'
@@ -55,7 +56,8 @@ VOICE_PROMPT = (
     "Use natural spoken English: 1 to 2 short sentences, at most 28 words total.\n"
     "Be candid and in character: you scavenge towns, trade or cooperate with friendly survivors, "
     "and defend yourself if threatened.\n"
-    "Respond directly to what the player just said."
+    "Your name is Frost; speech transcription can slightly misspell names, so infer the player's "
+    "intent from context and answer their question or offer directly."
 )
 
 

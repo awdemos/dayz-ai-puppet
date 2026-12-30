@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import os
@@ -175,6 +176,10 @@ class LiveRuntime:
         self.waypoints = WaypointDirector(self.navigator)
         self.policy = SurvivalPolicy(settings.planner_min_interval_s)
         self.planner = LivePlanner(settings)
+        self._planner_exec = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="live-planner"
+        )
+        self._llm_future: concurrent.futures.Future | None = None
         self.memory = ExperienceMemory(path=str(PROFILE_DIR / "experience_memory.json"))
         self.voice: VoiceSystem | None = None
         self.dialogue: DialogueManager | None = None
@@ -542,20 +547,7 @@ class LiveRuntime:
                         if self.dialogue is not None:
                             self.dialogue.enqueue_greeting(note)
 
-                if dec.action is not None:
-                    payload = self.bridge.apply_dict(dec.action)
-                    self._audit(
-                        {
-                            "ts": round(time.time(), 3),
-                            "source": "policy",
-                            "reason": dec.reason,
-                            "action": dec.action,
-                            "pos": [round(v, 1) for v in pos],
-                        }
-                    )
-                    self._write_status(gs, mode=f"action:{dec.action.get('action')}")
-                elif dec.ask_llm:
-                    self._write_status(gs, mode="llm_thinking")
+                if dec.ask_llm and self._llm_future is None:
                     lessons = []
                     if pos != (0.0, 0.0, 0.0):
                         lessons = [
@@ -567,23 +559,57 @@ class LiveRuntime:
                         "waypoint_distance_m": round(wdist, 0),
                         "waypoint_bearing_deg": round(wbearing, 0),
                     }
-                    act = self.planner.decide(gs, extra=extra, lessons=lessons)
-                    if act.get("action") == "move" and "heading_bearing" not in (
-                        act.get("params") or {}
-                    ):
-                        act.setdefault("params", {})["heading_bearing"] = round(wbearing, 1)
-                    payload = self.bridge.apply_dict(act)
-                    self.last_llm_action = act
+                    self._llm_future = self._planner_exec.submit(
+                        self.planner.decide, gs, extra=extra, lessons=lessons
+                    )
+
+                mode_written = ""
+                if dec.action is not None:
+                    self.bridge.apply_dict(dec.action)
                     self._audit(
                         {
                             "ts": round(time.time(), 3),
-                            "source": "llm",
-                            "action": act,
-                            "payload": payload,
+                            "source": "policy",
+                            "reason": dec.reason,
+                            "action": dec.action,
                             "pos": [round(v, 1) for v in pos],
                         }
                     )
-                    self._write_status(gs, mode=f"llm:{act.get('action')}")
+                    mode_written = f"action:{dec.action.get('action')}"
+
+                if self._llm_future is not None and self._llm_future.done():
+                    fut = self._llm_future
+                    self._llm_future = None
+                    try:
+                        act = fut.result()
+                    except Exception as exc:
+                        log.warning("async planner failed: %s", exc)
+                        act = {}
+                    if isinstance(act, dict) and act.get("action"):
+                        is_move = act.get("action") == "move"
+                        if is_move and "heading_bearing" not in (act.get("params") or {}):
+                            act.setdefault("params", {})["heading_bearing"] = round(wbearing, 1)
+                        stale_move = is_move and (dec.action is not None or speaking)
+                        self.last_llm_action = act
+                        if not stale_move:
+                            self.bridge.apply_dict(act)
+                            self._audit(
+                                {
+                                    "ts": round(time.time(), 3),
+                                    "source": "llm",
+                                    "action": act,
+                                    "pos": [round(v, 1) for v in pos],
+                                }
+                            )
+                            mode_written = f"llm:{act.get('action')}"
+
+                if mode_written:
+                    self._write_status(gs, mode=mode_written)
+                elif self._llm_future is not None and dec.reason in (
+                    "moving_segment",
+                    "planner_due",
+                ):
+                    self._write_status(gs, mode="policy_move+llm_pending")
                 else:
                     self._write_status(gs, mode=dec.reason)
 
@@ -619,4 +645,5 @@ class LiveRuntime:
             self.voice.close()
         if self.input_dev is not None:
             self.input_dev.close()
+        self._planner_exec.shutdown(wait=False, cancel_futures=True)
         self.bridge.close()
