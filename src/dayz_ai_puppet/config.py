@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     bots_social_max_inflight: int = 6
     bots_llm_timeout_s: float = 25.0
     bots_loop_s: float = 1.0
+    bots_voice_relay: bool = True
+    bots_voice_relay_url: str = "http://127.0.0.1:8765/speak"
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"
