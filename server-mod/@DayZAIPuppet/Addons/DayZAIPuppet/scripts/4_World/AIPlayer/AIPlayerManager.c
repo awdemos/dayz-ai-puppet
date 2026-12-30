@@ -296,7 +296,7 @@ class AIPlayerManager
         if (cm)
         {
             cm.ForceStance(idx);
-            m_LastResult = "stance set to " + label + " (cmd stance " + cm.GetCurrentStance().ToString() + ")";
+            m_LastResult = "stance set to " + label;
         }
         else
         {
