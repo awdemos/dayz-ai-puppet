@@ -195,54 +195,82 @@ def _uinput_available() -> bool:
 
 
 class _UInputDriver:
-    """Kernel-level virtual keyboard and mouse via /dev/uinput (works on Wayland and Proton)."""
+    """Kernel-level virtual keyboard and mouse via /dev/uinput (separate kbd and mouse devices)."""
 
     def __init__(self, display: str = "") -> None:
         self.display = display or os.environ.get("DISPLAY", ":1")
-        self._fd: int | None = None
+        self._kfd: int | None = None
+        self._mfd: int | None = None
 
-    def _ensure_device(self) -> int:
-        if self._fd is not None:
-            return self._fd
-        fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+    def _ensure_devices(self) -> None:
+        if self._kfd is not None and self._mfd is not None:
+            return
+        kfd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
         try:
-            fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
-            fcntl.ioctl(fd, UI_SET_EVBIT, EV_REL)
+            fcntl.ioctl(kfd, UI_SET_EVBIT, EV_KEY)
             for code in set(UINPUT_KEYCODES.values()):
-                fcntl.ioctl(fd, UI_SET_KEYBIT, code)
-            for btn in UINPUT_MOUSE_BUTTONS.values():
-                fcntl.ioctl(fd, UI_SET_KEYBIT, btn)
-            fcntl.ioctl(fd, UI_SET_RELBIT, REL_X)
-            fcntl.ioctl(fd, UI_SET_RELBIT, REL_Y)
-            setup = struct.pack(
+                fcntl.ioctl(kfd, UI_SET_KEYBIT, code)
+            setup_k = struct.pack(
                 "<HHHH80sI",
-                3,
-                0x1D6B,
-                0x0104,
-                1,
-                b"DayZAIPuppet Virtual Input".ljust(80, b"\0"),
+                3, 0x1D6B, 0x0201, 1,
+                b"DayZAIPuppet Kbd".ljust(80, b"\0"),
                 0,
             )
-            fcntl.ioctl(fd, UI_DEV_SETUP, setup)
-            fcntl.ioctl(fd, UI_DEV_CREATE)
+            fcntl.ioctl(kfd, UI_DEV_SETUP, setup_k)
+            fcntl.ioctl(kfd, UI_DEV_CREATE)
         except Exception:
-            os.close(fd)
+            os.close(kfd)
             raise
-        self._fd = fd
-        time.sleep(1.5)
-        return fd
+
+        mfd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            fcntl.ioctl(mfd, UI_SET_EVBIT, EV_KEY)
+            fcntl.ioctl(mfd, UI_SET_EVBIT, EV_REL)
+            for btn in UINPUT_MOUSE_BUTTONS.values():
+                fcntl.ioctl(mfd, UI_SET_KEYBIT, btn)
+            fcntl.ioctl(mfd, UI_SET_RELBIT, REL_X)
+            fcntl.ioctl(mfd, UI_SET_RELBIT, REL_Y)
+            setup_m = struct.pack(
+                "<HHHH80sI",
+                3, 0x1D6B, 0x0202, 1,
+                b"DayZAIPuppet Mouse".ljust(80, b"\0"),
+                0,
+            )
+            fcntl.ioctl(mfd, UI_DEV_SETUP, setup_m)
+            fcntl.ioctl(mfd, UI_DEV_CREATE)
+        except Exception:
+            os.close(mfd)
+            self.close()
+            raise
+
+        self._kfd = kfd
+        self._mfd = mfd
+        time.sleep(2.0)
 
     def close(self) -> None:
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
+        for attr in ("_kfd", "_mfd"):
+            fd = getattr(self, attr)
+            if fd is not None:
+                try:
+                    os.close(fd)
+                finally:
+                    setattr(self, attr, None)
 
-    def _emit(self, ev_type: int, code: int, value: int) -> None:
-        fd = self._ensure_device()
-        os.write(fd, struct.pack("<qqHHi", 0, 0, ev_type, code, int(value)))
+    def _emit_kbd(self, ev_type: int, code: int, value: int) -> None:
+        self._ensure_devices()
+        assert self._kfd is not None
+        os.write(self._kfd, struct.pack("<qqHHi", 0, 0, ev_type, code, int(value)))
 
-    def _sync(self) -> None:
-        self._emit(EV_SYN, 0, 0)
+    def _emit_mouse(self, ev_type: int, code: int, value: int) -> None:
+        self._ensure_devices()
+        assert self._mfd is not None
+        os.write(self._mfd, struct.pack("<qqHHi", 0, 0, ev_type, code, int(value)))
+
+    def _sync_kbd(self) -> None:
+        self._emit_kbd(EV_SYN, 0, 0)
+
+    def _sync_mouse(self) -> None:
+        self._emit_mouse(EV_SYN, 0, 0)
 
     def _keycode(self, key: str) -> int:
         code = UINPUT_KEYCODES.get(key.lower())
@@ -251,30 +279,30 @@ class _UInputDriver:
         return code
 
     def key_down(self, key: str) -> None:
-        self._emit(EV_KEY, self._keycode(key), 1)
-        self._sync()
+        self._emit_kbd(EV_KEY, self._keycode(key), 1)
+        self._sync_kbd()
 
     def key_up(self, key: str) -> None:
-        self._emit(EV_KEY, self._keycode(key), 0)
-        self._sync()
+        self._emit_kbd(EV_KEY, self._keycode(key), 0)
+        self._sync_kbd()
 
     def press(self, key: str) -> None:
         self.key_down(key)
-        time.sleep(0.05)
+        time.sleep(0.06)
         self.key_up(key)
 
     def mouse_down(self, button: str = "left") -> None:
-        self._emit(EV_KEY, UINPUT_MOUSE_BUTTONS.get(button, 0x110), 1)
-        self._sync()
+        self._emit_mouse(EV_KEY, UINPUT_MOUSE_BUTTONS.get(button, 0x110), 1)
+        self._sync_mouse()
 
     def mouse_up(self, button: str = "left") -> None:
-        self._emit(EV_KEY, UINPUT_MOUSE_BUTTONS.get(button, 0x110), 0)
-        self._sync()
+        self._emit_mouse(EV_KEY, UINPUT_MOUSE_BUTTONS.get(button, 0x110), 0)
+        self._sync_mouse()
 
     def relative_move(self, dx: int, dy: int) -> None:
-        self._emit(EV_REL, REL_X, int(dx))
-        self._emit(EV_REL, REL_Y, int(dy))
-        self._sync()
+        self._emit_mouse(EV_REL, REL_X, int(dx))
+        self._emit_mouse(EV_REL, REL_Y, int(dy))
+        self._sync_mouse()
 
     def _mouse_pos(self) -> tuple[int, int]:
         tool = _find_xdotool() or "xdotool"
@@ -311,26 +339,22 @@ class _UInputDriver:
                 [tool, "getwindowgeometry", "--shell", wid],
                 capture_output=True, text=True, timeout=5, env=env,
             ).stdout
-            vals = dict(
-                line.split("=", 1) for line in geo.splitlines() if "=" in line
-            )
+            vals = dict(line.split("=", 1) for line in geo.splitlines() if "=" in line)
             gx, gy = int(vals.get("X", 0)), int(vals.get("Y", 0))
             gw, gh = int(vals.get("WIDTH", 800)), int(vals.get("HEIGHT", 600))
-            subprocess.run(
-                [tool, "windowfocus", wid], capture_output=True, timeout=5, env=env
-            )
-            self._ensure_device()
-            tx, ty = gx + gw // 2, gy + gh // 2
+            subprocess.run([tool, "windowfocus", wid], capture_output=True, timeout=5, env=env)
+            self._ensure_devices()
+            tx, ty = gx + min(gw - 40, 400), gy + min(gh - 20, 200)
             mx, my = self._mouse_pos()
-            for _ in range(120):
+            for _ in range(100):
                 dx, dy = tx - mx, ty - my
-                if abs(dx) <= 3 and abs(dy) <= 3:
+                if abs(dx) <= 4 and abs(dy) <= 4:
                     break
-                self.relative_move(max(-60, min(60, dx)), max(-60, min(60, dy)))
-                time.sleep(0.02)
+                self.relative_move(max(-50, min(50, dx)), max(-50, min(50, dy)))
+                time.sleep(0.03)
                 mx, my = self._mouse_pos()
             self.mouse_down("left")
-            time.sleep(0.06)
+            time.sleep(0.08)
             self.mouse_up("left")
             return True
         except Exception as exc:

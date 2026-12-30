@@ -234,7 +234,8 @@ class TestUInputDriver:
 
         ioctls = []
         writes = []
-        monkeypatch.setattr(ctrl.os, "open", lambda *a: 42)
+        next_fd = iter([101, 102])
+        monkeypatch.setattr(ctrl.os, "open", lambda *a: next(next_fd))
         monkeypatch.setattr(ctrl.fcntl, "ioctl", lambda fd, req, arg=0: ioctls.append(req))
         monkeypatch.setattr(ctrl.os, "write", lambda fd, data: writes.append(data) or len(data))
         closed = []
@@ -260,4 +261,4 @@ class TestUInputDriver:
         assert (2, 0, 15) in types_codes and (2, 1, -5) in types_codes
         assert types_codes[-1] == (0, 0, 0)
         drv.close()
-        assert closed == [42]
+        assert closed == [101, 102]
