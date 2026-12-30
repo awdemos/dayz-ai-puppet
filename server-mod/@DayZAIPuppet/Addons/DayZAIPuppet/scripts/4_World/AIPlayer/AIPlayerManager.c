@@ -289,7 +289,7 @@ class AIPlayerManager
             float tDist = -1.0;
             float tHp = -1.0;
             GetTrackedStats(tAlive, tDist, tHp);
-            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult, m_ZombiesKilled, tAlive, tDist, tHp);
+            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult, m_ZombiesKilled, tAlive, tDist, tHp, m_LastCommandSeq, m_MoveRemaining);
         }
         else if (!m_ExportRunning)
             AIStateExporter.ExportDisconnected();

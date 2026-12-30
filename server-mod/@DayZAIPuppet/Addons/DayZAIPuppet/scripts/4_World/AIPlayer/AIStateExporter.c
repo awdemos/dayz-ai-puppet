@@ -3,6 +3,7 @@ class AINearbyEntity
     string type;
     float distance;
     string direction;
+    float bearing;
 }
 
 class AIStateExporter
@@ -18,7 +19,7 @@ class AIStateExporter
         JsonFileLoader<AIStateData>.JsonSaveFile("$profile:DayZAIPuppet/state.json", state);
     }
 
-    static void ExportState(PlayerBase player, bool connected, string stance = "stand", string lastResult = "", int zombiesKilled = 0, int trackedAlive = 0, float targetDist = -1.0, float targetHp = -1.0)
+    static void ExportState(PlayerBase player, bool connected, string stance = "stand", string lastResult = "", int zombiesKilled = 0, int trackedAlive = 0, float targetDist = -1.0, float targetHp = -1.0, int lastSeq = 0, float moveRemaining = 0.0)
     {
         if (!player)
         {
@@ -27,6 +28,8 @@ class AIStateExporter
         }
 
         AIStateData state = new AIStateData();
+        state.last_seq = lastSeq;
+        state.move_remaining = moveRemaining;
         state.connected = connected;
         state.stance = stance;
         state.last_action_result = lastResult;
@@ -136,6 +139,7 @@ class AIStateExporter
             info.type = label;
             info.distance = Math.Round(dist * 10.0) / 10.0;
             info.direction = CompassLabel(bearing);
+            info.bearing = Math.Round(bearing);
             state.nearby_entities.Insert(info);
         }
 
@@ -204,4 +208,6 @@ class AIStateData
     int tracked_zombies_alive = 0;
     float tracked_target_dist = -1.0;
     float tracked_target_hp = -1.0;
+    int last_seq = 0;
+    float move_remaining = 0.0;
 }
