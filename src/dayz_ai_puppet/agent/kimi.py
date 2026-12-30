@@ -142,6 +142,8 @@ class DayZAgent:
                     f"heading_error={game_state.get('heading_error_deg', 0):.1f} deg"
                 )
 
+        if game_state and game_state.get("nearby_landmarks_text"):
+            state_text += f"\nNearby towns/landmarks: {game_state['nearby_landmarks_text']}"
         recent_lines = []
         for m in list(self.short_term_memory)[-3:]:
             recent_lines.append(f"- {m['content'][:240]}")
