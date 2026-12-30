@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     server_state_url: str = "http://localhost:8080/ai-state"
     server_state_file: str = ""  # fallback: absolute path to state JSON
     server_state_timeout: float = 5.0
+    server_command_file: str = ""  # if set, server mod command bridge drives move/look/stop
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"
