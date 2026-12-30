@@ -117,3 +117,21 @@ Example JSON:
   ]
 }
 ```
+
+## Live runtime admin endpoints and voice loop
+
+Run the continuous live player with `python -m dayz_ai_puppet.live` (systemd unit `dayz-ai-puppet.service`).
+It never exits on its own (no demo duration by default) and supervises `dayz-ai-server.service` plus the
+Proton DayZ client on Xvfb `:99`.
+
+- Status: `curl -s http://127.0.0.1:8765/status`
+- Make puppet say a line in game: `curl -s -X POST http://127.0.0.1:8765/speak -H 'Content-Type: application/json' -d '{"text":"Friendly survivor, got water?"}'`
+- Simulate a nearby player speaking to test STT -> LLM reply -> TTS -> DayZ mic:
+  `curl -s -X POST http://127.0.0.1:8765/test_player_voice -H 'Content-Type: application/json' -d '{"text":"Hey Frost, got any food?"}'`
+
+Voice audio path: Piper TTS -> `dayz_ai_voice_sink` -> `.monitor` -> `dayz_ai_voice_src` (remap source)
+-> DayZ Pulse capture stream -> XTEST-held `o` push-to-talk -> DayZ VOIP. Whisper tiny on CPU transcribes
+incoming audio from DayZ's output monitor in background threads. See `live_runtime.jsonl` in
+`$profile:DayZAIPuppet/` for an audit log of policy moves, LLM actions, launches, and respawn clicks, and
+`data/live_status.json` for periodic status snapshots. Voice transcripts are appended to
+`/tmp/dayz-voice-*/voice_history.jsonl` (the active work dir is per service start).

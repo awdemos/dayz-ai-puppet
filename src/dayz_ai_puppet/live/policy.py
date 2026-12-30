@@ -187,6 +187,8 @@ class SurvivalPolicy:
         self._escape_bearing = 0.0
         self._escape_offsets = [115.0, -115.0, 155.0, -155.0, 180.0, 70.0, -70.0]
         self._escape_idx = 0
+        self._loot_fail_until: dict[str, float] = {}
+        self._last_loot_item = ""
 
     def _is_stuck(self, gs: Any, now: float) -> bool:
         pos = gs.position
@@ -319,6 +321,10 @@ class SurvivalPolicy:
                 social_player=social,
             )
 
+        result_txt = str(getattr(gs, "last_action_result", "") or "").lower()
+        if "loot failed" in result_txt and self._last_loot_item:
+            self._loot_fail_until[self._last_loot_item] = now_m + 120.0
+
         items = parse_ground_items(gs.nearby_items)
         keep_tokens = (
             "knife",
@@ -344,6 +350,8 @@ class SurvivalPolicy:
 
         def useful(gi: GroundItem) -> bool:
             ln = gi.name.lower()
+            if self._loot_fail_until.get(gi.name, 0.0) > now_m:
+                return False
             if any(j in ln for j in self.JUNK_TOKENS):
                 return False
             if gi.name in inv and not any(t in ln for t in keep_tokens[:10]):
@@ -353,6 +361,7 @@ class SurvivalPolicy:
         near_loot = [gi for gi in items if useful(gi) and gi.distance_m <= 14.0]
         if near_loot and self._due("loot", 4.0):
             target = min(near_loot, key=lambda g: g.distance_m)
+            self._last_loot_item = target.name
             return PolicyDecision(
                 action={"action": "loot", "params": {"item": target.name}},
                 reason=f"loot_{target.name}",

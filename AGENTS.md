@@ -17,6 +17,7 @@ src/dayz_ai_puppet/
   config.py            pydantic-settings environment config
   loop.py              Main see-think-act loop
   curriculum.py        Curriculum goal engine (progress counters, auto-advance, terminal stop)
+  live/                Continuous Linux live runtime (`python -m dayz_ai_puppet.live`): supervisor, policy, bridge, planner, voice, dialogue, admin HTTP
   agent/
     actions.py         Action dataclasses and JSON parsing
     kimi.py            Kimi 2.6 Vision API client (OpenAI SDK)
@@ -74,6 +75,13 @@ ruff format src tests
 - `RuntimeError: pydirectinput requires Windows` is expected on non-Windows development machines.
 - Input injection goes to the currently focused window — DayZ must be focused.
 - Server mod `AIMission` binds `state.json` to the connected puppet player (`OnClientReadyEvent`) by default (`spawnStandalone: false` in `$profile:DayZAIPuppet/config.json`); set `spawnStandalone: true` only for server-only standalone testing.
+
+## Live runtime notes
+
+- Production continuous mode on this host is `python -m dayz_ai_puppet.live` via `dayz-ai-puppet.service` (not `python -m dayz_ai_puppet`).
+- Depends on `xvfb-99.service` (Fedora native Xvfb at `/var/home/a/.local/opt/xvfb/usr/bin/Xvfb` with GLX on `:99`), `steam-flatpak.service` (`DISPLAY=:99`, `--filesystem=/tmp/.X11-unix`), and `dayz-ai-server.service`.
+- PBO rebuild after editing `server-mod/`: `python3 /var/home/a/dayz-server/tools/pack_pbo.py server-mod/@DayZAIPuppet/Addons/DayZAIPuppet /tmp/DayZAIPuppet.pbo DayZAIPuppet` then copy to DayZServer `@DayZAIPuppet/Addons/DayZAIPuppet.pbo` and restart `dayz-ai-server.service`.
+- Voice uses XTEST PTT `o` (`kO` in `UAVoiceOverNet`), PipeWire `dayz_ai_voice_sink` + remap source `dayz_ai_voice_src`, Piper persistent worker, and `/usr/bin/python3` Whisper persistent worker. Keep loops non-blocking; never run Whisper synchronously in the gameplay tick.
 
 ## Quality gates
 
