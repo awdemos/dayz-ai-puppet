@@ -126,6 +126,9 @@ def test_pactl_parsers_and_speech_filter():
     assert clean_speech_text("you") == ""
     assert clean_speech_text("Hey survivor, got any water?") == "Hey survivor, got any water?"
     assert clean_speech_text("Thank you, friend.") == "Thank you, friend."
+    assert clean_speech_text("Come unto me, all ye that labor and are heavy laden") == ""
+    assert clean_speech_text("all of it, all of it") == ""
+    assert clean_speech_text("the the the") == ""
 
 
 def test_dialogue_manager_generates_reply_and_speaks():

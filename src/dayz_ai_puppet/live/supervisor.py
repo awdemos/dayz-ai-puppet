@@ -451,10 +451,10 @@ class LiveRuntime:
         except Exception:
             pass
 
-    def _on_speech(self, text: str) -> None:
-        log.info("Player voice heard: %s", text)
+    def _on_speech(self, text: str, priority: bool = True) -> None:
+        log.info("Player voice heard (priority=%s): %s", priority, text)
         if self.dialogue is not None:
-            self.dialogue.enqueue_heard(text)
+            self.dialogue.enqueue_heard(text, priority=priority)
 
     def run(self) -> None:
         if self.settings.voice_input_mode != "xtest":
@@ -467,7 +467,7 @@ class LiveRuntime:
             self.voice = VoiceSystem(
                 self.settings,
                 on_speech=self._on_speech,
-                on_speech_start=self._on_speech_start,
+                on_speech_start=None,
             )
             self.voice.ptt = self.input_dev
             self.voice.start_background(listen=True)
@@ -525,7 +525,7 @@ class LiveRuntime:
                 wp = (wbearing, wdist, wname)
 
                 speaking = self.voice.is_speaking.is_set() if self.voice else False
-                dec = self.policy.step(gs, speaking=speaking, waypoint=wp)
+                dec = self.policy.step(gs, speaking=False, waypoint=wp)
                 self.last_policy_reason = dec.reason
 
                 if (

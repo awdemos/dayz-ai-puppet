@@ -24,6 +24,8 @@ class DialogueManager:
         self._q: queue.Queue = queue.Queue(maxsize=4)
         self.stop_event = threading.Event()
         self._last_reply_ts = 0.0
+        self._last_ambient_reply_ts = 0.0
+        self.ambient_cooldown_s = 30.0
         self.thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -31,8 +33,9 @@ class DialogueManager:
             self.thread = threading.Thread(target=self._run, daemon=True)
             self.thread.start()
 
-    def enqueue_heard(self, text: str) -> None:
-        self._put(("heard", text, time.monotonic()))
+    def enqueue_heard(self, text: str, priority: bool = True) -> None:
+        kind = "heard" if priority else "ambient"
+        self._put((kind, text, time.monotonic()))
 
     def enqueue_greeting(self, note: str) -> None:
         self._put(("greet", note, time.monotonic()))
@@ -61,7 +64,13 @@ class DialogueManager:
                 continue
             if time.monotonic() - ts > 90.0:
                 continue
-            if kind == "heard":
+            if kind == "ambient":
+                now_m = time.monotonic()
+                if self.voice.is_speaking.is_set():
+                    continue
+                if now_m - self._last_ambient_reply_ts < self.ambient_cooldown_s:
+                    continue
+            elif kind == "heard":
                 speak_wait = 0.0
                 while self.voice.is_speaking.is_set() and speak_wait < 25.0:
                     time.sleep(0.5)
@@ -79,8 +88,10 @@ class DialogueManager:
                 gs = self.gs_getter()
                 if kind == "say":
                     reply = text
-                elif kind == "heard":
+                elif kind in ("heard", "ambient"):
                     reply = self.planner.reply_speech(text, gs)
+                    if kind == "ambient":
+                        self._last_ambient_reply_ts = time.monotonic()
                 else:
                     reply = self.planner.reply_speech(None, gs, context_note=text)
                 self._last_reply_ts = time.monotonic()
