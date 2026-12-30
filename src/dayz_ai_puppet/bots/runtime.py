@@ -65,6 +65,16 @@ def persona_social_system(name: str, style: str) -> str:
     )
 
 
+def should_bridge_spoken_text(text: str, relayed_texts: Any) -> bool:
+    t = str(text or "").strip()
+    if not t:
+        return False
+    for rt in relayed_texts:
+        if t == rt or t[:70] == str(rt)[:70]:
+            return False
+    return True
+
+
 def clean_reply(text: str) -> str:
     t = str(text or "").replace('"', "").replace("*", "").replace("\u2014", ", ")
     t = " ".join(t.split()).strip()
@@ -529,6 +539,13 @@ class BotSupervisor:
         self._pos_by_id: dict[str, tuple[float, float, float]] = {}
         self._label_by_id: dict[str, str] = {}
         self._last_save_books = 0.0
+        import collections
+
+        self._relayed_texts: collections.deque = collections.deque(maxlen=60)
+        self._relay_exec = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="bot-voice-relay"
+        )
+        self._last_voice_relay = 0.0
         self.admin = BotAdminServer(
             settings.bots_admin_port,
             self.build_status,
@@ -828,6 +845,8 @@ class BotSupervisor:
                     continue
                 kind = rec.get("kind")
                 text = str(rec.get("text", "")).strip()
+                if kind == "spoken" and not should_bridge_spoken_text(text, self._relayed_texts):
+                    continue
                 if kind in ("heard", "spoken") and len(text) >= 4:
                     self.feed.post(
                         "Frost",
@@ -867,6 +886,30 @@ class BotSupervisor:
         ag.chat_seq += 1
         deliver_to = to_id if self._is_human_tag(to_id) else ""
         self._pending_chat[ag.bot_id] = (ag.chat_seq, now_m, text[:150], deliver_to)
+
+    def _relay_bot_voice(self, bot_name: str, text: str) -> None:
+        if not getattr(self.settings, "bots_voice_relay", True):
+            return
+        now_m = time.monotonic()
+        if now_m - self._last_voice_relay < 6.0:
+            return
+        self._last_voice_relay = now_m
+        self._relayed_texts.append(text)
+        url = str(getattr(self.settings, "bots_voice_relay_url", "http://127.0.0.1:8765/speak"))
+
+        def _post() -> None:
+            try:
+                body = json.dumps({"text": text[:200]}).encode("utf-8")
+                req = urllib.request.Request(
+                    url, data=body, headers={"Content-Type": "application/json"}
+                )
+                urllib.request.urlopen(req, timeout=5).read()
+            except Exception as exc:
+                log.debug("voice relay failed: %s", exc)
+
+        import urllib.request
+
+        self._relay_exec.submit(_post)
 
     def _tick_social_for_agent(self, ag: BotAgent, gs: GameState) -> None:
         now_m = time.monotonic()
@@ -913,6 +956,7 @@ class BotSupervisor:
                     ag.book.record_turn(meta["book_target"], ag.name, text, now_w)
                 if to_id and self._is_human_tag(to_id):
                     self._queue_game_chat(ag, text, to_id)
+                    self._relay_bot_voice(ag.name, text)
                 elif kind != "ack_note" and self._frost_pos is not None:
                     dx = gs.position[0] - self._frost_pos[0]
                     dz = gs.position[2] - self._frost_pos[2]
@@ -1180,3 +1224,4 @@ class BotSupervisor:
         self._running = False
         self.admin.stop()
         self.exec_pool.shutdown(wait=False, cancel_futures=True)
+        self._relay_exec.shutdown(wait=False, cancel_futures=True)

@@ -481,3 +481,12 @@ def test_unacked_pending_command_not_overwritten_until_acked_or_timeout():
     sup._queue_action(ag, {"action": "move", "params": {"duration": 3}})
     assert sup._pending["bot1"][0] == first_seq
     assert sup._pending["bot1"][2]["action"] == "drop_trade_gift"
+
+
+def test_voice_relay_echo_filter():
+    from dayz_ai_puppet.bots.runtime import should_bridge_spoken_text
+
+    relayed = ["Hello survivor this is Ember"]
+    assert not should_bridge_spoken_text("Hello survivor this is Ember", relayed)
+    assert should_bridge_spoken_text("Hey can I have some water", relayed)
+    assert not should_bridge_spoken_text("", relayed)
