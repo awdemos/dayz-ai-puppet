@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     kimi_token_file: str = ""
 
     # Input and window target (Linux X11/XWayland)
-    input_backend: str = "auto"  # auto, pydirectinput, x11
+    input_backend: str = "auto"  # auto, uinput, pydirectinput, x11
     x_display: str = ""  # empty uses DISPLAY environment variable
     window_name: str = "DayZ"
 

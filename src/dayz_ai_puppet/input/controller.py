@@ -1,11 +1,13 @@
-"""Keyboard and mouse input via pydirectinput (Windows) or X11 XTEST (Linux/XWayland)."""
+"""Keyboard and mouse input via pydirectinput (Windows), uinput, or X11 XTEST (Linux)."""
 
 from __future__ import annotations
 
 import ctypes
+import fcntl
 import logging
 import os
 import shutil
+import struct
 import subprocess
 import time
 from typing import Any
@@ -126,6 +128,14 @@ class _X11Driver:
             if not ids:
                 return False
             wid = ids[-1]
+            for cid in ids:
+                nm = subprocess.run(
+                    [tool, "getwindowname", cid],
+                    capture_output=True, text=True, timeout=5, env=env,
+                ).stdout.strip()
+                if nm == title or ("launcher" not in nm.lower() and title.lower() in nm.lower()):
+                    wid = cid
+                    break
             subprocess.run(
                 [tool, "windowfocus", "--sync", wid],
                 capture_output=True, timeout=5, env=env,
@@ -140,6 +150,194 @@ class _X11Driver:
             return False
 
 
+EV_KEY = 1
+EV_REL = 2
+EV_SYN = 0
+REL_X = 0
+REL_Y = 1
+UINPUT_BTN_LEFT = 0x110
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_SET_RELBIT = 0x40045566
+UI_DEV_SETUP = 0x405C5503
+UI_DEV_CREATE = 0x5501
+
+
+def _build_uinput_keycodes() -> dict[str, int]:
+    codes: dict[str, int] = {}
+    for row in (
+        "1234567890",
+        "qwertyuiop",
+        "asdfghjkl",
+        "zxcvbnm",
+    ):
+        start = {"1234567890": 2, "qwertyuiop": 16, "asdfghjkl": 30, "zxcvbnm": 44}[row]
+        for i, ch in enumerate(row):
+            codes[ch] = start + i
+    codes.update(
+        {
+            "esc": 1,
+            "tab": 15,
+            "shift": 42,
+            "space": 57,
+            "ctrl": 29,
+        }
+    )
+    return codes
+
+
+UINPUT_KEYCODES = _build_uinput_keycodes()
+UINPUT_MOUSE_BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
+
+
+def _uinput_available() -> bool:
+    return os.path.exists("/dev/uinput") and os.access("/dev/uinput", os.W_OK)
+
+
+class _UInputDriver:
+    """Kernel-level virtual keyboard and mouse via /dev/uinput (works on Wayland and Proton)."""
+
+    def __init__(self, display: str = "") -> None:
+        self.display = display or os.environ.get("DISPLAY", ":1")
+        self._fd: int | None = None
+
+    def _ensure_device(self) -> int:
+        if self._fd is not None:
+            return self._fd
+        fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
+            fcntl.ioctl(fd, UI_SET_EVBIT, EV_REL)
+            for code in set(UINPUT_KEYCODES.values()):
+                fcntl.ioctl(fd, UI_SET_KEYBIT, code)
+            for btn in UINPUT_MOUSE_BUTTONS.values():
+                fcntl.ioctl(fd, UI_SET_KEYBIT, btn)
+            fcntl.ioctl(fd, UI_SET_RELBIT, REL_X)
+            fcntl.ioctl(fd, UI_SET_RELBIT, REL_Y)
+            setup = struct.pack(
+                "<HHHH80sI",
+                3,
+                0x1D6B,
+                0x0104,
+                1,
+                b"DayZAIPuppet Virtual Input".ljust(80, b"\0"),
+                0,
+            )
+            fcntl.ioctl(fd, UI_DEV_SETUP, setup)
+            fcntl.ioctl(fd, UI_DEV_CREATE)
+        except Exception:
+            os.close(fd)
+            raise
+        self._fd = fd
+        time.sleep(1.5)
+        return fd
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+    def _emit(self, ev_type: int, code: int, value: int) -> None:
+        fd = self._ensure_device()
+        os.write(fd, struct.pack("<qqHHi", 0, 0, ev_type, code, int(value)))
+
+    def _sync(self) -> None:
+        self._emit(EV_SYN, 0, 0)
+
+    def _keycode(self, key: str) -> int:
+        code = UINPUT_KEYCODES.get(key.lower())
+        if code is None:
+            raise ValueError(f"unsupported uinput key: {key}")
+        return code
+
+    def key_down(self, key: str) -> None:
+        self._emit(EV_KEY, self._keycode(key), 1)
+        self._sync()
+
+    def key_up(self, key: str) -> None:
+        self._emit(EV_KEY, self._keycode(key), 0)
+        self._sync()
+
+    def press(self, key: str) -> None:
+        self.key_down(key)
+        time.sleep(0.05)
+        self.key_up(key)
+
+    def mouse_down(self, button: str = "left") -> None:
+        self._emit(EV_KEY, UINPUT_MOUSE_BUTTONS.get(button, 0x110), 1)
+        self._sync()
+
+    def mouse_up(self, button: str = "left") -> None:
+        self._emit(EV_KEY, UINPUT_MOUSE_BUTTONS.get(button, 0x110), 0)
+        self._sync()
+
+    def relative_move(self, dx: int, dy: int) -> None:
+        self._emit(EV_REL, REL_X, int(dx))
+        self._emit(EV_REL, REL_Y, int(dy))
+        self._sync()
+
+    def _mouse_pos(self) -> tuple[int, int]:
+        tool = _find_xdotool() or "xdotool"
+        env = dict(os.environ, DISPLAY=self.display)
+        out = subprocess.run(
+            [tool, "getmouselocation"], capture_output=True, text=True, timeout=5, env=env
+        ).stdout
+        parts = dict(p.split(":") for p in out.split()[:2] if ":" in p)
+        return int(parts["x"]), int(parts["y"])
+
+    def focus_window(self, title: str) -> bool:
+        tool = _find_xdotool()
+        if not tool:
+            return False
+        env = dict(os.environ, DISPLAY=self.display)
+        try:
+            res = subprocess.run(
+                [tool, "search", "--onlyvisible", "--name", title],
+                capture_output=True, text=True, timeout=5, env=env,
+            )
+            ids = [s for s in res.stdout.split() if s.isdigit()]
+            if not ids:
+                return False
+            wid = ids[-1]
+            for cid in ids:
+                nm = subprocess.run(
+                    [tool, "getwindowname", cid],
+                    capture_output=True, text=True, timeout=5, env=env,
+                ).stdout.strip()
+                if nm == title or ("launcher" not in nm.lower() and title.lower() in nm.lower()):
+                    wid = cid
+                    break
+            geo = subprocess.run(
+                [tool, "getwindowgeometry", "--shell", wid],
+                capture_output=True, text=True, timeout=5, env=env,
+            ).stdout
+            vals = dict(
+                line.split("=", 1) for line in geo.splitlines() if "=" in line
+            )
+            gx, gy = int(vals.get("X", 0)), int(vals.get("Y", 0))
+            gw, gh = int(vals.get("WIDTH", 800)), int(vals.get("HEIGHT", 600))
+            subprocess.run(
+                [tool, "windowfocus", wid], capture_output=True, timeout=5, env=env
+            )
+            self._ensure_device()
+            tx, ty = gx + gw // 2, gy + gh // 2
+            mx, my = self._mouse_pos()
+            for _ in range(120):
+                dx, dy = tx - mx, ty - my
+                if abs(dx) <= 3 and abs(dy) <= 3:
+                    break
+                self.relative_move(max(-60, min(60, dx)), max(-60, min(60, dy)))
+                time.sleep(0.02)
+                mx, my = self._mouse_pos()
+            self.mouse_down("left")
+            time.sleep(0.06)
+            self.mouse_up("left")
+            return True
+        except Exception as exc:
+            log.debug("uinput focus_window failed: %s", exc)
+            return False
+
+
 class DayZInput:
     def __init__(
         self,
@@ -148,11 +346,15 @@ class DayZInput:
         display: str = "",
         window_name: str = "DayZ",
     ) -> None:
-        if backend == "auto":
-            self._use_x11 = pydirectinput is None
+        use_uinput = backend == "uinput" or (
+            backend == "auto" and pydirectinput is None and _uinput_available()
+        )
+        if use_uinput:
+            self._use_x11 = True
+            self._driver = driver or _UInputDriver(display=display)
         else:
-            self._use_x11 = backend == "x11"
-        self._driver = driver or (_X11Driver(display=display) if self._use_x11 else None)
+            self._use_x11 = pydirectinput is None if backend == "auto" else backend == "x11"
+            self._driver = driver or (_X11Driver(display=display) if self._use_x11 else None)
         self.window_name = window_name
         self._active_keys: set[str] = set()
 
