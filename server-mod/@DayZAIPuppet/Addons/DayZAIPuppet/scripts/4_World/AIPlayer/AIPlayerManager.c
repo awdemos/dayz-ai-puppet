@@ -300,7 +300,10 @@ class AIPlayerManager
 
     void DoEquip(PlayerBase player, string wanted)
     {
-        EntityAI item = FindInvItem(player, wanted, wanted == "" ? 4 : 0);
+        int kind = 0;
+        if (wanted == "")
+            kind = 4;
+        EntityAI item = FindInvItem(player, wanted, kind);
         if (!item)
         {
             m_LastResult = "equip failed: item not in inventory";
@@ -571,7 +574,6 @@ class AIPlayerManager
         Print("[DayZAIPuppet] Bridge shoot: " + m_LastResult);
     }
 
-    bool SafeGroundStep(float tx, float tz, float curY, out float outY)
     bool SafeGroundStep(float tx, float tz, float curY, out float outY)
     {
         float sy = GetGame().SurfaceY(tx, tz);
