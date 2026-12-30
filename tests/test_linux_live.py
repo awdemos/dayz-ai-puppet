@@ -279,6 +279,7 @@ class TestServerCommandBridge:
             Action(type=ActionType.MOVE, params={"forward": 1, "right": 0, "duration": 2.0})
         )
         data1 = json.loads(cmd_file.read_text())
+        assert 1 <= data1["seq"] < 2147483647
         assert data1["action"] == "move"
         assert data1["distance"] == 7.0  # 1.0 * 2.0s * 3.5 m/s
         assert data1["right"] == 0.0

@@ -48,7 +48,7 @@ class DayZAILoop:
         )
         self._running = False
         self._dead = False
-        self._cmd_seq = int(time.time() * 1000)
+        self._cmd_seq = 0
         self._tick_count = 0
 
     def run(self) -> None:
@@ -140,7 +140,7 @@ class DayZAILoop:
     def _send_server_command(
         self, action_name: str, distance: float = 0.0, right: float = 0.0, yaw_delta: float = 0.0
     ) -> None:
-        self._cmd_seq += 1
+        self._cmd_seq = (self._cmd_seq % 2000000000) + 1
         payload = {
             "seq": self._cmd_seq,
             "action": action_name,
