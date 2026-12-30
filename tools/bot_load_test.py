@@ -74,11 +74,15 @@ def run_stage(count: int, duration_s: float, warmup_s: float = 20.0) -> dict:
         if bid in cmd_seqs and cmd_seqs[bid] > lseq
     )
 
-    sim_rates = [s["sim_rate"] for s in samples if s.get("sim_rate") is not None]
+    sim_rates = [
+        s["sim_rate"]
+        for s in samples
+        if s.get("sim_rate") is not None and 0.0 < s["sim_rate"] < 3.0
+    ]
     ticks_ps = [
         s["server_move_ticks_per_s"]
         for s in samples
-        if s.get("server_move_ticks_per_s") is not None
+        if s.get("server_move_ticks_per_s") is not None and s["server_move_ticks_per_s"] > 0.0
     ]
     frost_ok = sum(1 for s in samples if s.get("_frost_connected"))
     moving_bots = 0

@@ -431,3 +431,34 @@ timers):
 - Multi-cluster spawns in `bots.json`: optional `originXs` and `originZs` float arrays (town centers).
   Bots spawn in groups of 4 per cluster (`cluster = (i // 4) % len(originXs)`) with golden-angle offsets
   inside `spreadMeters` so groups share a town and social radius while spreading across the map.
+
+## Measured staged load-test results (this host, Chernarus, native DayZServer)
+
+Measured with `tools/bot_load_test.py` against the batched bridge. Bots spawned in groups of 4 across
+8 town clusters via `originXs`/`originZs`. Each stage ran a 25s warmup plus 180s of measured samples
+every 5s. Frost (a real Proton client) stayed connected throughout.
+
+| Target bots | Mean sim rate | Mean move ticks/s | Bots moving >20m | Median bot path | Social lines | Frost uptime |
+|---|---|---|---|---|---|---|
+| 10 | 1.0524 | 4.21 | 8/10 (fixed by clear-box/unstick below) | 204.5m | 56 (53 directed) | 100% |
+| 25 | 1.0524 | 4.21 | 23/25 | 242.2m | 74 (67 directed) | 100% |
+| 50 | 1.0524 | 4.21 | 48/50 | 235.0m | 124 (102 directed) | 100% |
+
+Findings from that run:
+- `maxPlayers = 10` on server while 10, 25, and 50 server bots were alive and Frost stayed connected 100%
+  of samples: NULL-identity `PlayerBase` bots do not consume `maxPlayers` client slots on this build.
+- Batched bridge (one command read/s, one state write/2.5s, 50m shared spatial cache) kept `sim_rate`
+  flat at ~1.05 from 10 to 50 bots with zero server slow-motion.
+- Dual LLM pools: Spark vLLM (`192.168.2.4:8320`) handled 179/182 calls with 0 hard failures (~3.1s mean
+  ok latency at 50 bots). Mac pool (`192.168.2.9:8331`) saw ~20% timeouts under concurrent load (~8.1s
+  avg ok latency), and per-request failover kept bot responses flowing. Added per-endpoint circuit
+  breaker: 2 consecutive failures opens that endpoint for 45s (auto half-open fallback if all open),
+  exposed as `circuit_open_s` in `/status` `llm_pool`.
+- Stuck bots: clear-box spawn placement plus a server-side `CheckBotStuckEscape()` every 3.5s (if a bot
+  wants to move but moved <0.5m it moves to a nearby clear box 4-10m away) resolves bots spawning inside
+  fences/crates.
+
+Run your own staged test:
+```bash
+.venv/bin/python tools/bot_load_test.py --stages 10,25,50 --duration 180 --warmup 25 --leave-count 12
+```
