@@ -46,6 +46,11 @@ class AIStateExporter
         state.direction.Insert(dir[1]);
         state.direction.Insert(dir[2]);
 
+        state.ground_height = GetGame().SurfaceY(pos[0], pos[2]);
+        float aheadX = pos[0] + (dir[0] * 20.0);
+        float aheadZ = pos[2] + (dir[2] * 20.0);
+        state.terrain_ahead_20 = GetGame().SurfaceY(aheadX, aheadZ);
+
         state.bleeding = player.IsBleeding();
 
         EntityAI handsEntity = player.GetHumanInventory().GetEntityInHands();
@@ -168,4 +173,6 @@ class AIStateData
     float max_health = 100.0;
     string time_of_day;
     float temperature = 36.6;
+    float ground_height = 0.0;
+    float terrain_ahead_20 = 50.0;
 }

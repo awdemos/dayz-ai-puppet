@@ -32,10 +32,14 @@ class GameState:
     time_of_day: str = ""
     temperature: float = 36.0
     connected: bool = True
+    ground_height: float = 0.0
+    terrain_ahead_20: float = 50.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "connected": self.connected,
+            "ground_height": self.ground_height,
+            "terrain_ahead_20": self.terrain_ahead_20,
             "health": self.health,
             "blood": self.blood,
             "energy": self.energy,
@@ -118,6 +122,8 @@ class ServerStateClient:
             time_of_day=data.get("time_of_day", ""),
             temperature=float(data.get("temperature", 36.0)),
             connected=bool(data.get("connected", True)),
+            ground_height=float(data.get("ground_height", 0.0)),
+            terrain_ahead_20=float(data.get("terrain_ahead_20", 50.0)),
         )
 
     def _read_file_state(self) -> GameState:

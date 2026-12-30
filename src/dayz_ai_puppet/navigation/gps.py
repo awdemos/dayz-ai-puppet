@@ -57,7 +57,7 @@ CHERNARUS_LANDMARKS: list[Landmark] = [
     Landmark("Pulkovo", 6800, 5800, "city"),
     Landmark("Kabanino", 5400, 6600, "city"),
     Landmark("Lopatino", 2800, 8200, "city"),
-    Landmark("Tisy Military Base", 1600, 8600, "military"),
+    Landmark("Tisy Military Base", 1570, 14069, "military"),
 ]
 
 
@@ -117,6 +117,9 @@ class GPSNavigator:
                 results.append((lm, d))
         results.sort(key=lambda x: x[1])
         return results
+
+    def find_landmark(self, name: str) -> Landmark | None:
+        return self._find_landmark(name)
 
     def _find_landmark(self, name: str) -> Landmark | None:
         lower = name.lower()

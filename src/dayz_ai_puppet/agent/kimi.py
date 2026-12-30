@@ -125,6 +125,12 @@ class DayZAgent:
         recent_lines = []
         for m in list(self.short_term_memory)[-3:]:
             recent_lines.append(f"- {m['content'][:240]}")
+        if game_state and game_state.get("nav_target_name"):
+            state_text += (
+                f"\nNavigation goal: reach {game_state['nav_target_name']}, "
+                f"{game_state.get('nav_distance_m', '?')}m away, "
+                f"heading error {game_state.get('heading_error_deg', 0)} deg (positive = right)."
+            )
         if recent_lines:
             state_text += "\nRecent decisions:\n" + "\n".join(recent_lines)
         state_text += "\nDecide the next survival action now. JSON only."
