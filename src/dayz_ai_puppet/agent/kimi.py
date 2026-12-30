@@ -103,7 +103,8 @@ class DayZAgent:
         assert self.text_client is not None
         system_prompt = TEXT_PLANNER_SYSTEM_PROMPT
         if lessons:
-            system_prompt += "\nRecent lessons:\n" + "\n".join(f"- {lesson}" for lesson in lessons[:3])
+            joined = "\n".join(f"- {lesson}" for lesson in lessons[:3])
+            system_prompt += "\nRecent lessons:\n" + joined
 
         state_text = "No game state available."
         if game_state:
