@@ -238,40 +238,45 @@ def select_social_candidate(
     directed_ok: bool,
     now_wall: float,
 ) -> tuple[dict[str, Any] | None, str]:
-    for e in entries:
-        ets = float(e.get("ts", 0.0))
-        if e.get("bot_id") == my_id:
-            continue
-        if e.get("kind") == "ack_note":
-            continue
-        key = f"{e.get('bot_id')}:{ets}"
-        if key in handled_keys:
-            continue
-        age_s = now_wall - ets
-        if age_s > 120.0 or age_s < -30.0:
-            continue
-        epos = e.get("pos") or []
-        to_id_check = str(e.get("to_id", ""))
-        if epos and len(epos) >= 3 and pos != (0.0, 0.0, 0.0) and to_id_check != my_id:
-            dx = float(epos[0]) - pos[0]
-            dz = float(epos[2]) - pos[2]
-            if (dx * dx + dz * dz) ** 0.5 > 90.0:
+    # Two passes: protocol messages (acks, then proposals) first so handshakes close promptly.
+    for priority_pass in ("ack", "proposal", "chat"):
+        for e in entries:
+            ets = float(e.get("ts", 0.0))
+            if e.get("bot_id") == my_id or e.get("kind") == "ack_note":
                 continue
-        to_id = str(e.get("to_id", ""))
-        is_human_sender = (
-            str(e.get("bot_id", "")).startswith("human_") or str(e.get("bot_id", "")) == "Frost"
-        )
-        if to_id == my_id and directed_ok:
-            return e, key
-        if is_human_sender and to_id == "" and directed_ok:
-            return e, key
-        if to_id == "" and cooldown_ok:
-            already_answered = any(
-                float(o.get("ts", 0)) > ets and str(o.get("to_id", "")) == str(e.get("bot_id", ""))
-                for o in entries
-            )
-            if not already_answered:
+            has_ack = bool(e.get("ack_type"))
+            has_prop = bool(e.get("proposal_type"))
+            pass_kind = "ack" if has_ack else ("proposal" if has_prop else "chat")
+            if pass_kind != priority_pass:
+                continue
+            key = f"{e.get('bot_id')}:{ets}"
+            if key in handled_keys:
+                continue
+            age_s = now_wall - ets
+            if age_s > 120.0 or age_s < -30.0:
+                continue
+            to_id = str(e.get("to_id", ""))
+            to_me = to_id == my_id
+            epos = e.get("pos") or []
+            if epos and len(epos) >= 3 and pos != (0.0, 0.0, 0.0) and not to_me:
+                dx = float(epos[0]) - pos[0]
+                dz = float(epos[2]) - pos[2]
+                if (dx * dx + dz * dz) ** 0.5 > 90.0:
+                    continue
+            bid_str = str(e.get("bot_id", ""))
+            is_human_sender = bid_str.startswith("human_") or bid_str == "Frost"
+            if to_me and directed_ok:
                 return e, key
+            if is_human_sender and to_id == "" and directed_ok:
+                return e, key
+            if to_id == "" and cooldown_ok:
+                already_answered = any(
+                    float(o.get("ts", 0)) > ets
+                    and str(o.get("to_id", "")) == str(e.get("bot_id", ""))
+                    for o in entries
+                )
+                if not already_answered:
+                    return e, key
     return None, ""
 
 
@@ -676,6 +681,8 @@ class BotSupervisor:
         except Exception:
             pos = list(self._frost_pos or (0.0, 0.0, 0.0))
         rec = self.feed.post(hid, name, text, to_id=to_id, pos=pos, kind="human_chat")
+        if len(pos) >= 3:
+            self._pos_by_id[hid] = (float(pos[0]), float(pos[1]), float(pos[2]))
         self._label_by_id[hid] = name
         return {"ok": True, "posted": rec}
 
@@ -699,6 +706,7 @@ class BotSupervisor:
                 continue
             pos = [float(_arr(data, "xs", i, 0.0)), 6.0, float(_arr(data, "zs", i, 0.0))]
             self.feed.post(sender, name, text, to_id="", pos=pos, kind="human_chat")
+            self._pos_by_id[sender] = (pos[0], pos[1], pos[2])
             self._label_by_id[sender] = name
             log.info("In-game human chat %s: %s", name, text)
         if seqs:
@@ -890,6 +898,9 @@ class BotSupervisor:
             to_name = sender_label
             book_target = sender_id
             speaker_text = str(cand.get("text", ""))
+            cpos = cand.get("pos") or []
+            if len(cpos) >= 3 and (cpos[0] or cpos[2]):
+                self._pos_by_id[sender_id] = (float(cpos[0]), float(cpos[1]), float(cpos[2]))
             ag.book.note_seen(sender_id, sender_label, now_w)
             ag.book.record_turn(sender_id, sender_label, speaker_text, now_w)
             ag.handled_social_keys.add(key)
