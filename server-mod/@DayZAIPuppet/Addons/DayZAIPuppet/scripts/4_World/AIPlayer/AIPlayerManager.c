@@ -24,7 +24,7 @@ class AIPlayerManager
     protected bool m_AutoEscapeWater = true;
     protected bool m_LogCommands = true;
     protected int m_ZombiesKilled = 0;
-    protected ref array<ref ZombieBase> m_TrackedZombies = new array<ref ZombieBase>();
+    protected ref array<ZombieBase> m_TrackedZombies = new array<ZombieBase>();
     protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
