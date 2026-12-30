@@ -115,7 +115,7 @@ class LivePlanner:
             except Exception as exc:
                 log.debug("could not list models at %s: %s", u, exc)
             self._extra_endpoints.append((u, c, model_id))
-            self.endpoint_stats[u] = {"calls": 0, "ok": 0, "fail": 0, "total_ms": 0.0}
+            self.endpoint_stats[u] = {"calls": 0, "ok": 0, "fail": 0, "total_ms": 0.0, "ok_ms": 0.0}
         self.endpoint_stats[settings.planner_base_url] = {
             "calls": 0,
             "ok": 0,
@@ -173,7 +173,7 @@ class LivePlanner:
         for offset in range(len(eps)):
             url, client, model_id = eps[(start + offset) % len(eps)]
             st = self.endpoint_stats.setdefault(
-                url, {"calls": 0, "ok": 0, "fail": 0, "total_ms": 0.0}
+                url, {"calls": 0, "ok": 0, "fail": 0, "total_ms": 0.0, "ok_ms": 0.0}
             )
             st["calls"] += 1
             t0 = time.monotonic()
@@ -189,6 +189,7 @@ class LivePlanner:
                 dt_ms = (time.monotonic() - t0) * 1000.0
                 st["ok"] += 1
                 st["total_ms"] += dt_ms
+                st["ok_ms"] = st.get("ok_ms", 0.0) + dt_ms
                 return (resp.choices[0].message.content or "").strip()
             except Exception as exc:
                 st["fail"] += 1
