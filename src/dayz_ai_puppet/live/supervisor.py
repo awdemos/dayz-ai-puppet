@@ -128,8 +128,6 @@ def cleanup_stale_dayz_client_processes() -> None:
             joined = " ".join(argv)
             env_raw = Path(f"/proc/{pid}/environ").read_bytes().decode("utf-8", errors="replace")
             in_prefix = prefix_token in env_raw or prefix_token in joined
-            if comm == "DayZ_x64.exe" or bases & {"DayZ_x64.exe"}:
-                continue
             if comm in wine_names or (bases & wine_names) or (
                 "wineserver" in comm and in_prefix
             ):
@@ -357,6 +355,16 @@ class LiveRuntime:
 
             if live_game:
                 wid = self.wm.find_dayz_window()
+                if wid is not None and self._client_is_frozen(wid, time.monotonic()):
+                    log.warning("Frozen DayZ client frame detected; restarting client cleanly")
+                    self._audit(
+                        {"ts": round(time.time(), 3), "event": "client_frozen_restart"}
+                    )
+                    cleanup_stale_dayz_client_processes()
+                    self._freeze_sig = None
+                    live_game_first_seen = 0.0
+                    last_launch_ts = 0.0
+                    continue
                 if wid is not None and time.monotonic() - last_menu_click > 12.0:
                     self._placed_window = False
                     action_taken = self._recover_main_menu(wid)
@@ -446,6 +454,17 @@ class LiveRuntime:
         except Exception as exc:
             log.debug("play button detection fallback: %s", exc)
         return fallback
+
+    def _client_is_frozen(self, wid: int, now: float) -> bool:
+        im = self._grab_window_image(wid, "freeze-check.png")
+        if im is None:
+            return False
+        sig = hash(im.resize((64, 36)).tobytes())
+        prev = getattr(self, "_freeze_sig", None)
+        if prev is None or prev[0] != sig:
+            self._freeze_sig = (sig, now)
+            return False
+        return now - prev[1] > 28.0
 
     def _grab_window_image(self, wid: int, name: str) -> Any:
         from PIL import Image
