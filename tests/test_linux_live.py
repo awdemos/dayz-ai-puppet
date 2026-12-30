@@ -481,3 +481,12 @@ class TestSurvivalBridgeActions:
             100, 5000, 500, 500, nearby_items=["Pear (4m N)", "KitchenKnife (9m NE)"]
         )
         assert "Pear (4m N)" in txt and "KitchenKnife (9m NE)" in txt
+
+
+def test_compass_and_landmarks_in_loop(tmp_path):
+    settings = Settings(kimi_api_key="x")
+    with patch("dayz_ai_puppet.loop.DayZAgent"):
+        loop = DayZAILoop(settings)
+    assert loop._compass(0) == "N"
+    assert loop._compass(45) == "NE"
+    assert loop._compass(302) == "NW"

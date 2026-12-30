@@ -120,6 +120,13 @@ class DayZAILoop:
         self._last_pos = tuple(game_state_obj.position)
         state_dict["moved_since_last_m"] = round(moved, 2)
         state_dict["water_ahead"] = game_state_obj.terrain_ahead_20 < 1.2
+        nearby_lms = self.navigator.landmarks_within(game_state_obj.position, 4000.0)[:4]
+        lm_parts = []
+        for lm, d in nearby_lms:
+            b = self.navigator.bearing(game_state_obj.position, (lm.x, 0.0, lm.z))
+            lm_parts.append(f"{lm.name} ({int(d)}m {self._compass(b)})")
+        if lm_parts:
+            state_dict["nearby_landmarks_text"] = ", ".join(lm_parts)
 
         goal, extra_prompt = self._current_goal_and_prompt()
         state_dict["agent_goal"] = goal
@@ -210,6 +217,12 @@ class DayZAILoop:
             except Exception as exc:
                 log.debug("agent goal file read failed: %s", exc)
         return self._goal_cache
+
+    @staticmethod
+    def _compass(bearing_deg: float) -> str:
+        labels = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        idx = int((bearing_deg % 360.0 + 22.5) // 45.0) % 8
+        return labels[idx]
 
     def _heading_error_to_target(self, game_state_obj: Any) -> float:
         if self.nav_target is None:
