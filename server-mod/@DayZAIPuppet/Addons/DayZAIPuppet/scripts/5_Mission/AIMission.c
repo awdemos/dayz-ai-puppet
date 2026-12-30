@@ -35,6 +35,7 @@ modded class MissionServer
             Print("[DayZAIPuppet] Created default config at " + configPath);
         }
 
+        JsonFileLoader<AIConfigData>.JsonSaveFile(configPath, config);
         AIPlayerManager.GetInstance().ApplyAdminConfig(config);
         AIPlayerManager.GetInstance().StartAdminConfigLoop();
 
