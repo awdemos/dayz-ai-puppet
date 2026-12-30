@@ -160,16 +160,20 @@ class LiveRuntime:
     def ensure_server(self) -> None:
         if scan_server_pids():
             return
-        log.info("Starting local DayZServer")
-        logf = open("/tmp/dayz-server-supervisor.log", "ab")
+        log.info("Starting local DayZServer via separate systemd unit")
         subprocess.Popen(
-            [str(SERVER_DIR / "start-server.sh")],
+            [
+                "systemd-run",
+                "--user",
+                "--unit=dayz-ai-server",
+                "--collect",
+                str(SERVER_DIR / "start-server.sh"),
+            ],
             cwd=str(SERVER_DIR),
-            stdout=logf,
-            stderr=subprocess.STDOUT,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-        logf.close()
         deadline = time.time() + 180
         state_path = self.bridge.state_client.fallback_file
         while time.time() < deadline and self._running:
@@ -198,15 +202,19 @@ class LiveRuntime:
                 except Exception:
                     pass
             if not launcher_pids:
-                logf = open("/tmp/dayz-client-supervisor.log", "ab")
                 subprocess.Popen(
-                    [str(SERVER_DIR / "start-client.sh")],
+                    [
+                        "systemd-run",
+                        "--user",
+                        "--unit=dayz-puppet-client",
+                        "--collect",
+                        str(SERVER_DIR / "start-client.sh"),
+                    ],
                     cwd=str(SERVER_DIR),
-                    stdout=logf,
-                    stderr=subprocess.STDOUT,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-                logf.close()
 
         started = time.time()
         last_play_click = 0.0

@@ -18,8 +18,10 @@ from typing import Any
 
 from dayz_ai_puppet.live.ptt import UInputDevice, WindowManager
 
+
 def _poll_env() -> dict[str, str]:
     import os
+
     env = dict(os.environ)
     env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
     return env
