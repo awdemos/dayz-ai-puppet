@@ -523,3 +523,20 @@ or Whisper STT, e.g. `"Eberm ..."` still routes to `Ember`) routes a broadcast o
 that bot even if it is far away; bots reply directly to the sender's `human_<steamId>` tag via status HUD
 banner delivery. Also `MissionServer.OnEvent` chat hook uses `ChatMessageEventTypeID` and writes
 `human_inbox.json` for the Python supervisor to ingest.
+## AI agent self-model and survival-first directive
+
+Every bot prompt is anchored by `AI_AGENT_CORE_DIRECTIVE` (`bots/directive.py`), which explains:
+- It is an AI agent playing DayZ (Chernarus) controlling a survivor via the server bridge.
+- Primary objective: keep the character alive for as long as possible and learn to play DayZ better
+  over time (vitals, water, bleeding, terrain, looting survival gear, avoiding losing fights).
+- Secondary objectives: alliances, trade, exploration, or combat styles are allowed when they serve
+  survival or when deliberately chosen, never blindly overriding self-preservation. Humans and bots
+  can help or betray; judge by verified deeds over time.
+- Learning directive: read `last_action_result`, avoid repeating failed moves/loots, and the prompt
+  receives `alive_s` (seconds survived in this life) so the model sees its current run length.
+
+Lifetime tracking (`LifeTracker` in `bots/directive.py`): records life start/end/duration to
+`bots/life_history.jsonl` once per death (no duplicates), persists active lives in
+`bots/active_lives.json` across controller restarts, and exposes `survival_stats`
+(`mean_lifetime_recent_s`, `max_lifetime_recent_s`, `completed_lives_total`) plus per-bot `alive_s` in
+`GET :8766/status`.

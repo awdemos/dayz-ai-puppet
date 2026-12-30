@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from dayz_ai_puppet.bots.directive import AI_AGENT_CORE_DIRECTIVE, LifeTracker
 from dayz_ai_puppet.bots.negotiation import (
     RelationshipBook,
     evaluate_negotiation,
@@ -43,25 +44,31 @@ FOOD_HUE = (
 
 
 def persona_decide_system(name: str, style: str) -> str:
-    base = (
-        f"Your survivor name is {name}. Personality: {style}\n"
-        f"{FOOD_HUE}\n"
-        'Return ONLY one JSON object: {"thought":"short reason","action":"<name>","params":{...}}\n'
+    return (
+        AI_AGENT_CORE_DIRECTIVE + "\n"
+        f"Your survivor character name is {name}. Personality style: {style}\n"
+        'Return ONLY one JSON object: '
+        '{"thought":"short survival reason","action":"<name>","params":{...}}\n'
         'Actions: move {"forward":0.8,"duration":3-5,"heading_bearing":0-360}, '
         'loot {"item":"ClassName"}, equip {"item":""}, attack {}, '
-        'stance {"stance":"crouch|stand"}, '
-        'eat {}, drink {}, heal {}, look {"yaw":-60..60}, stop {}.\n'
-        "Do not repeat a failed action. JSON only, plain text, no em-dashes."
+        'stance {"stance":"crouch|stand"}, eat {}, drink {}, heal {}, '
+        'look {"yaw":-60..60}, stop {}.\n'
+        "Prefer survival value over flavor. Do not repeat failed actions. JSON only, no em-dashes."
     )
-    return base
 
 
 def persona_social_system(name: str, style: str) -> str:
     return (
-        f"You are a survivor in DayZ named {name}. Personality: {style}\n"
+        f"You are an AI agent survivor named {name} in the game DayZ. "
+        "Your main goal is staying alive and learning to survive better. "
+        "Personality: "
+        + style
+        + "\n"
+        "Speak naturally as a cautious survivor: you may cooperate, trade, and make friends, "
+        "but never give up supplies or safety just to please someone. "
         "Write ONLY your spoken line: no markdown, no quotation marks, no stage directions, "
         "no em-dashes. Natural spoken English, 1 to 2 short sentences, at most 22 words total. "
-        "Respond directly and specifically to what the other survivor said."
+        "Respond directly to what they said in a way consistent with survival."
     )
 
 
@@ -539,6 +546,12 @@ class BotSupervisor:
         self._pos_by_id: dict[str, tuple[float, float, float]] = {}
         self._label_by_id: dict[str, str] = {}
         self._last_save_books = 0.0
+        self.life_tracker = LifeTracker(
+            self.base_dir / "active_lives.json",
+            self.base_dir / "life_history.jsonl",
+        )
+        self._alive_seconds: dict[str, float] = {}
+        self._kills_at_life_start: dict[str, int] = {}
         import collections
 
         self._relayed_texts: collections.deque = collections.deque(maxlen=60)
@@ -616,6 +629,7 @@ class BotSupervisor:
         return {
             "ts": round(time.time(), 3),
             "count": len(bots),
+            "survival_stats": self.life_tracker.stats(time.time(), set(self._alive_seconds.keys())),
             "sim_rate": round(self._sim_rate, 4),
             "server_move_ticks_per_s": round(self._sim_ticks_per_s, 3),
             "pending_cmds": len(self._pending),
@@ -702,6 +716,7 @@ class BotSupervisor:
                 "wp": wname,
                 "wp_m": round(wdist),
                 "wp_b": round(wbearing),
+                "alive_s": round(self._alive_seconds.get(ag.bot_id, 0.0)),
             }
             user_json = json.dumps(
                 {"state": self.planner.state_summary(gs, extra)}, ensure_ascii=False
@@ -1136,6 +1151,11 @@ class BotSupervisor:
                     if pend is not None and (gs.last_seq >= pend[0] or now_m - pend[1] > 20.0):
                         self._pending.pop(ag.bot_id, None)
 
+                    alive_s = self.life_tracker.update(
+                        ag.bot_id, gs.connected, gs.health > 0, gs.position, time.time()
+                    )
+                    is_up = gs.connected and gs.health > 0
+                    self._alive_seconds[ag.bot_id] = alive_s if is_up else -1.0
                     if not gs.connected or gs.health <= 0:
                         mode = "waiting_respawn_or_boot"
                     else:
@@ -1168,6 +1188,7 @@ class BotSupervisor:
                         "name": ag.name,
                         "ts": round(time.time(), 3),
                         "connected": gs.connected,
+                        "alive_s": round(alive_s, 0),
                         "health": round(gs.health, 1),
                         "blood": round(gs.blood, 0),
                         "energy": round(gs.energy, 1),

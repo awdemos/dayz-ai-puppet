@@ -490,3 +490,37 @@ def test_voice_relay_echo_filter():
     assert not should_bridge_spoken_text("Hello survivor this is Ember", relayed)
     assert should_bridge_spoken_text("Hey can I have some water", relayed)
     assert not should_bridge_spoken_text("", relayed)
+
+
+def test_ai_agent_directive_and_life_tracker(tmp_path):
+    import time
+
+    from dayz_ai_puppet.bots.directive import AI_AGENT_CORE_DIRECTIVE, LifeTracker
+    from dayz_ai_puppet.bots.runtime import persona_decide_system, persona_social_system
+
+    ds = persona_decide_system("Ember", "bold")
+    ss = persona_social_system("Breeze", "cautious")
+    assert "AI agent" in ds and "DayZ" in ds and "alive" in ds
+    assert AI_AGENT_CORE_DIRECTIVE.split(".")[0] in ds
+    assert "DayZ" in ss and "alive" in ss and "survival" in ss.lower()
+
+    st = tmp_path / "active.json"
+    hist = tmp_path / "history.jsonl"
+    lt = LifeTracker(st, hist)
+    now = time.time()
+    assert lt.update("bot1", True, True, (10, 6, 10), now) == 0.0
+    alive_s = lt.update("bot1", True, True, (15, 6, 10), now + 120.0)
+    assert abs(alive_s - 120.0) < 0.1
+    lt.update("bot1", False, False, (15, 6, 10), now + 150.0)
+    # Repeated dead updates must not append duplicate life records.
+    lt.update("bot1", False, False, (15, 6, 10), now + 160.0)
+    # Respawn starts new life cleanly.
+    lt.update("bot1", True, True, (20, 6, 20), now + 180.0)
+    stats = lt.stats(now + 200.0, {"bot1"})
+    assert stats["completed_lives_total"] == 1 and stats["currently_alive_bots"] == 1
+    assert abs(stats["mean_lifetime_recent_s"] - 150.0) < 0.2
+
+    # Persist across new tracker instance (restart survival).
+    lt2 = LifeTracker(st, hist)
+    lt2.update("bot1", True, True, (25, 6, 20), now + 200.0)
+    assert lt2.stats(now + 200.0)["currently_alive_bots"] == 1
