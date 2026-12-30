@@ -300,7 +300,10 @@ class TestServerCommandBridge:
 class TestMacStudioPlanner:
     def test_extract_json_top_level_array(self):
         agent = DayZAgent(Settings(kimi_api_key="x"))
-        text = (\n            '```json\n[{"action":"move","params":{"forward":1}}, '\n            '{"action":"look","params":{"yaw":30}}]\n```'\n        )
+        text = (
+            '```json\n[{"action":"move","params":{"forward":1}}, '
+            '{"action":"look","params":{"yaw":30}}]\n```'
+        )
         actions = agent._parse_response(text)
         assert len(actions) == 2
         assert actions[0].type.value == "move"
@@ -316,7 +319,9 @@ class TestMacStudioPlanner:
         mock_client = MagicMock()
         resp = MagicMock()
         resp.choices = [MagicMock()]
-        resp.choices[0].message.content = (\n            '{"thought":"walk","action":"move","params":{"forward":1,"duration":2}}'\n        )
+        resp.choices[0].message.content = (
+            '{"thought":"walk","action":"move","params":{"forward":1,"duration":2}}'
+        )
         mock_client.chat.completions.create.return_value = resp
         agent.text_client = mock_client
 
@@ -331,9 +336,9 @@ class TestMacStudioPlanner:
 
     def test_loop_planner_tick_skips_capture(self, tmp_path):
         settings = Settings(
+            kimi_api_key="x",
             server_command_file=str(tmp_path / "cmd.json"),
             server_state_file="",
-            kimi_api_key="x",
             planner_base_url="http://localhost:8331/v1",
             vision_every_n_ticks=0,
             reflex_enabled=False,
@@ -344,6 +349,7 @@ class TestMacStudioPlanner:
         loop.agent.has_planner.return_value = True
         loop.agent.decide.return_value = []
         loop.vision = MagicMock()
+        loop.server = MagicMock()
         loop.server.get_state.return_value = GameState(connected=True)
         loop.tick()
         loop.vision.capture_base64.assert_not_called()
