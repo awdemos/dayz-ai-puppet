@@ -295,3 +295,68 @@ class TestServerCommandBridge:
         assert data3["action"] == "stop"
         assert data3["seq"] > data2["seq"]
         assert not list(tmp_path.glob("*.tmp"))
+
+
+class TestMacStudioPlanner:
+    def test_extract_json_top_level_array(self):
+        agent = DayZAgent(Settings(kimi_api_key="x"))
+        text = (\n            '```json\n[{"action":"move","params":{"forward":1}}, '\n            '{"action":"look","params":{"yaw":30}}]\n```'\n        )
+        actions = agent._parse_response(text)
+        assert len(actions) == 2
+        assert actions[0].type.value == "move"
+        assert actions[1].params["yaw"] == 30
+
+    def test_planner_decide_sends_text_only_and_parses(self):
+        settings = Settings(
+            kimi_api_key="cloud",
+            planner_base_url="http://192.168.2.9:8331/v1",
+            planner_model="ThinkingCap-Qwen4-35B-A3B-Q4_K_M",
+        )
+        agent = DayZAgent(settings)
+        mock_client = MagicMock()
+        resp = MagicMock()
+        resp.choices = [MagicMock()]
+        resp.choices[0].message.content = (\n            '{"thought":"walk","action":"move","params":{"forward":1,"duration":2}}'\n        )
+        mock_client.chat.completions.create.return_value = resp
+        agent.text_client = mock_client
+
+        actions = agent.decide("", {"health": 90, "position": [10, 1, 20]}, [])
+        assert len(actions) == 1
+        assert actions[0].type.value == "move"
+        kw = mock_client.chat.completions.create.call_args.kwargs
+        assert kw["model"] == "ThinkingCap-Qwen4-35B-A3B-Q4_K_M"
+        assert kw["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+        assert len(kw["messages"]) == 2
+        assert isinstance(kw["messages"][1]["content"], str)
+
+    def test_loop_planner_tick_skips_capture(self, tmp_path):
+        settings = Settings(
+            server_command_file=str(tmp_path / "cmd.json"),
+            server_state_file="",
+            kimi_api_key="x",
+            planner_base_url="http://192.168.2.9:8331/v1",
+            vision_every_n_ticks=0,
+            reflex_enabled=False,
+        )
+        settings.server_state_url = ""
+        loop = DayZAILoop(settings)
+        loop.agent = MagicMock()
+        loop.agent.has_planner.return_value = True
+        loop.agent.decide.return_value = []
+        loop.vision = MagicMock()
+        loop.server.get_state.return_value = GameState(connected=True)
+        loop.tick()
+        loop.vision.capture_base64.assert_not_called()
+        assert loop.agent.decide.call_args.args[0] == ""
+
+    def test_bridge_ignores_non_bridge_actions_without_os_keys(self, tmp_path):
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        settings = Settings(
+            server_command_file=str(tmp_path / "cmd.json"), kimi_api_key="x", input_backend="uinput"
+        )
+        with patch("dayz_ai_puppet.loop.DayZAgent"):
+            loop = DayZAILoop(settings)
+        loop.input_ctrl = MagicMock()
+        loop._execute_action(Action(type=ActionType.INVENTORY, params={}))
+        loop.input_ctrl.toggle_inventory.assert_not_called()

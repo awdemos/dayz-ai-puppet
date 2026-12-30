@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     server_state_timeout: float = 5.0
     server_command_file: str = ""  # if set, server mod command bridge drives move/look/stop
 
+    # Text planner (e.g. Mac Studio local llama.cpp pool); used on ticks without screenshot
+    planner_base_url: str = ""
+    planner_api_key: str = "none"
+    planner_model: str = "ThinkingCap-Qwen4-35B-A3B-Q4_K_M"
+    planner_max_tokens: int = 256
+    vision_every_n_ticks: int = 0
+
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"
     max_short_term_memory: int = 20

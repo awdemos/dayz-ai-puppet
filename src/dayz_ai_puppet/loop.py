@@ -49,6 +49,7 @@ class DayZAILoop:
         self._running = False
         self._dead = False
         self._cmd_seq = int(time.time() * 1000)
+        self._tick_count = 0
 
     def run(self) -> None:
         self._running = True
@@ -77,10 +78,17 @@ class DayZAILoop:
             log.debug("no puppet client connected; skipping decision")
             return
 
-        screenshot_b64 = self.vision.capture_base64()
-        if getattr(self.vision, "last_capture_blank", False) is True:
-            log.warning("captured frame is black; skipping LLM call")
-            return
+        self._tick_count += 1
+        planner_tick = self.agent.has_planner() and (
+            self.settings.vision_every_n_ticks <= 0
+            or self._tick_count % self.settings.vision_every_n_ticks != 0
+        )
+        screenshot_b64 = ""
+        if not planner_tick:
+            screenshot_b64 = self.vision.capture_base64()
+            if getattr(self.vision, "last_capture_blank", False) is True:
+                log.warning("captured frame is black; skipping LLM call")
+                return
 
         state_dict = game_state_obj.to_dict()
 
@@ -150,7 +158,7 @@ class DayZAILoop:
         p = action.params
 
         if self.settings.server_command_file and atype in (
-            ActionType.MOVE, ActionType.LOOK, ActionType.STOP,
+            ActionType.MOVE, ActionType.LOOK, ActionType.STOP, ActionType.RUN,
         ):
             if atype == ActionType.STOP:
                 self._send_server_command("stop")
@@ -158,6 +166,11 @@ class DayZAILoop:
             elif atype == ActionType.LOOK:
                 yaw_deg = max(-180.0, min(180.0, float(p.get("yaw", 0)) * 0.25))
                 self._send_server_command("move", 0.0, 0.0, yaw_deg)
+            elif atype == ActionType.RUN:
+                fwd = float(p.get("forward", 1.0) or 1.0)
+                self._send_server_command(
+                    "move", fwd * 2.0 * 5.5, float(p.get("right", 0)) * 11.0, 0.0
+                )
             else:
                 duration = max(0.2, min(4.0, float(p.get("duration", 1.5))))
                 speed = 3.5
@@ -167,6 +180,10 @@ class DayZAILoop:
                     float(p.get("right", 0)) * duration * speed,
                     0.0,
                 )
+            return
+
+        if self.settings.server_command_file:
+            log.debug("bridge mode: ignoring non-bridge action %s without OS input", atype.value)
             return
 
         if atype == ActionType.MOVE:
