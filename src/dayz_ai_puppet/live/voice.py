@@ -210,6 +210,7 @@ class VoiceSystem:
         self.stt: WorkerClient | None = None
         self.parec_proc: subprocess.Popen | None = None
         self._threads: list[threading.Thread] = []
+        self._speak_lock = threading.Lock()
         self._utt_q: queue.Queue = queue.Queue(maxsize=1)
         self.work_dir = Path(tempfile.mkdtemp(prefix="dayz-voice-"))
         self.history_file = self.work_dir / "voice_history.jsonl"
@@ -348,8 +349,12 @@ class VoiceSystem:
             )
             self.stt.start()
             self.stt_ready = True
-            self._threads.append(threading.Thread(target=self._capture_loop, daemon=True))
-            self._threads.append(threading.Thread(target=self._stt_loop, daemon=True))
+            t_cap = threading.Thread(target=self._capture_loop, daemon=True)
+            t_stt = threading.Thread(target=self._stt_loop, daemon=True)
+            t_cap.start()
+            t_stt.start()
+            self._threads.append(t_cap)
+            self._threads.append(t_stt)
         try:
             self.route_dayz_mic()
         except Exception as e:
@@ -370,6 +375,10 @@ class VoiceSystem:
             self.ready.set()
 
     def speak(self, text: str) -> dict[str, Any]:
+        with self._speak_lock:
+            return self._speak_inner(text)
+
+    def _speak_inner(self, text: str) -> dict[str, Any]:
         text = " ".join(str(text or "").split()).strip()
         if not text:
             return {"ok": False, "error": "empty text"}
@@ -540,14 +549,14 @@ class VoiceSystem:
                             in_speech = False
                             buf = []
                             if 0.6 <= dur_s <= 14.0 and not self.is_speaking.is_set():
-                                self.inject_pcm_samples(utterance_bytes)
+                                self.inject_pcm_samples(utterance_bytes, priority=False)
                             preroll_dq.clear()
                 proc.terminate()
             except Exception as e:
                 self.error_log.append(f"capture loop error: {e}")
                 time.sleep(3.0)
 
-    def inject_pcm_samples(self, pcm: bytes) -> bool:
+    def inject_pcm_samples(self, pcm: bytes, priority: bool = True) -> bool:
         if len(pcm) < 16000:
             return False
         item = (pcm, time.monotonic())
@@ -555,6 +564,8 @@ class VoiceSystem:
             self._utt_q.put_nowait(item)
             return True
         except queue.Full:
+            if not priority:
+                return False
             try:
                 self._utt_q.get_nowait()
                 self._utt_q.put_nowait(item)
@@ -596,7 +607,9 @@ class VoiceSystem:
                 pcm, ts = self._utt_q.get(timeout=0.5)
             except queue.Empty:
                 continue
-            if time.monotonic() - ts > 25.0 or self.is_speaking.is_set() or self.stt is None:
+            if time.monotonic() - ts > 40.0 or self.stt is None:
+                continue
+            if self.is_speaking.is_set():
                 continue
             pcm_file = self.work_dir / f"seg-{uuid.uuid4().hex[:8]}.s16"
             pcm_file.write_bytes(pcm)
