@@ -199,11 +199,32 @@ def find_trade_item(inventory: list[str], preferred: str = "") -> str:
     return ""
 
 
+def fuzzy_has_phrase(low: str, phrases: tuple[str, ...]) -> bool:
+    import difflib
+
+    if any(p in low for p in phrases):
+        return True
+    words = low.split()
+    for p in phrases:
+        if " " in p:
+            # Multi-word phrase typo check against sliding windows of matching word count.
+            n = len(p.split())
+            for i in range(max(0, len(words) - n + 1)):
+                cand = " ".join(words[i : i + n])
+                if difflib.SequenceMatcher(None, cand, p).ratio() >= 0.86:
+                    return True
+        elif len(p) >= 4:
+            short = [w.strip(".,!?;:'\"") for w in words if len(w) >= 4]
+            if difflib.get_close_matches(p, short, n=1, cutoff=0.8):
+                return True
+    return False
+
+
 def classify_human_intent(text: str) -> str:
     low = str(text or "").lower()
-    if any(
-        k in low
-        for k in (
+    if fuzzy_has_phrase(
+        low,
+        (
             "alliance",
             "ally",
             "team up",
@@ -214,12 +235,12 @@ def classify_human_intent(text: str) -> str:
             "friends",
             "follow me",
             "come with",
-        )
+        ),
     ):
         return "alliance"
-    if any(
-        k in low
-        for k in (
+    if fuzzy_has_phrase(
+        low,
+        (
             "trade",
             "barter",
             "spare",
@@ -229,12 +250,12 @@ def classify_human_intent(text: str) -> str:
             "water",
             "ammo",
             "supplies",
-        )
+        ),
     ):
         return "trade"
-    if any(
-        k in low
-        for k in (
+    if fuzzy_has_phrase(
+        low,
+        (
             "peace",
             "truce",
             "friendly",
@@ -243,7 +264,7 @@ def classify_human_intent(text: str) -> str:
             "don't shoot",
             "dont shoot",
             "no harm",
-        )
+        ),
     ):
         return "non_aggression"
     return "chat"
