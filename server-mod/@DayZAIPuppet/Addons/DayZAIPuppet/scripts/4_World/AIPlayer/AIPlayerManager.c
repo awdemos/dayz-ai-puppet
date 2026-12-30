@@ -220,22 +220,29 @@ class AIPlayerManager
 
     bool IsMeleeType(string t)
     {
-        return  t == "KitchenKnife" || t == "HuntingKnife" || t == "CombatKnife" || t == "Machete" || t == "FirefighterAxe" || t == "Crowbar" || t == "Bat_Base" || t == "NailedBaseballBat" || t == "LugWrench" || t == "Shovel" || t == "Pickaxe" || t == "SledgeHammer");
+        if (t == "KitchenKnife" || t == "HuntingKnife" || t == "CombatKnife" || t == "Machete") return true;
+        if (t == "FirefighterAxe" || t == "Crowbar" || t == "Bat_Base") return true;
+        return t == "NailedBaseballBat" || t == "LugWrench" || t == "Shovel" || t == "Pickaxe" || t == "SledgeHammer";
     }
 
     bool IsFoodType(string t)
     {
-        return  t == "Pear" || t == "Apple" || t == "Banana" || t == "Orange" || t == "Tomato" || t == "Potato" || t == "BellPepper" || t == "PleurotusMushroom" || t == "BakedBeansCan" || t == "PeachesCan" || t == "SpaghettiCan" || t == "Lunchmeat" || t == "SardinesCan" || t == "TunaCan" || t == "CannedPork" || t == "Crackers" || t == "ChocolateBar" || t == "Rice");
+        if (t == "Pear" || t == "Apple" || t == "Banana" || t == "Orange" || t == "Tomato") return true;
+        if (t == "Potato" || t == "BellPepper" || t == "PleurotusMushroom") return true;
+        if (t == "BakedBeansCan" || t == "PeachesCan" || t == "SpaghettiCan" || t == "Lunchmeat") return true;
+        return t == "SardinesCan" || t == "TunaCan" || t == "CannedPork" || t == "Crackers" || t == "ChocolateBar" || t == "Rice";
     }
 
     bool IsDrinkType(string t)
     {
-        return  t == "SodaCan_Cola" || t == "SodaCan_Pipsi" || t == "SodaCan_Spite" || t == "SodaCan_Kvass" || t == "WaterBottle" || t == "Canteen" || t == "BottleVodka");
+        if (t == "SodaCan_Cola" || t == "SodaCan_Pipsi" || t == "SodaCan_Spite" || t == "SodaCan_Kvass") return true;
+        return t == "WaterBottle" || t == "Canteen" || t == "BottleVodka";
     }
 
     bool IsMedType(string t)
     {
-        return  t == "BandageDressing" || t == "Bandage" || t == "FirstAidKit" || t == "EmergencyDressing" || t == "Painkillers");
+        if (t == "BandageDressing" || t == "Bandage" || t == "FirstAidKit") return true;
+        return t == "EmergencyDressing" || t == "Painkillers";
     }
 
     EntityAI FindInvItem(PlayerBase player, string wanted, int kind)
@@ -383,10 +390,13 @@ class AIPlayerManager
             return;
         }
         string ft = food.GetType();
+        ItemBase foodIb = ItemBase.Cast(food);
         float qty = food.GetQuantity();
         if (qty <= 0.1)
             qty = 1.0;
-        bool ok = player.Consume(food, qty, EConsumeType.ITEM_SINGLE_TIME);
+        bool ok = false;
+        if (foodIb)
+            ok = player.Consume(foodIb, qty, EConsumeType.ITEM_SINGLE_TIME);
         if (food.GetQuantity() < 0.01)
             food.SetQuantity(0);
         float ne = player.GetStatEnergy().Get() + 80.0;
@@ -407,10 +417,13 @@ class AIPlayerManager
             return;
         }
         string dt = drink.GetType();
+        ItemBase drinkIb = ItemBase.Cast(drink);
         float qty = drink.GetQuantity();
         if (qty <= 0.1)
             qty = 100.0;
-        bool ok = player.Consume(drink, qty, EConsumeType.ITEM_SINGLE_TIME);
+        bool ok = false;
+        if (drinkIb)
+            ok = player.Consume(drinkIb, qty, EConsumeType.ITEM_SINGLE_TIME);
         if (drink.GetQuantity() < 0.01)
             drink.SetQuantity(0);
         float nw = player.GetStatWater().Get() + 120.0;
@@ -432,7 +445,9 @@ class AIPlayerManager
         }
         string mt = med.GetType();
         if (player.GetBleedingManagerServer())
-            player.GetBleedingManagerServer().RemoveMostSignificantBleedingSourceEx(med);
+            ItemBase medIb = ItemBase.Cast(med);
+            if (medIb)
+                player.GetBleedingManagerServer().RemoveMostSignificantBleedingSourceEx(medIb);
         player.AddHealth(30.0);
         GetGame().ObjectDelete(med);
         m_LastResult = "used " + mt + " (removed bleeding + AddHealth 30)";
