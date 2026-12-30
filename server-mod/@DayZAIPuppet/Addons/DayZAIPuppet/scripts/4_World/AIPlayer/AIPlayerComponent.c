@@ -37,7 +37,7 @@ class AIPlayerComponent
     float GetBlood()
     {
         if (!m_Player) return 0;
-        return m_Player.GetHealth("GlobalHealth", "Blood");
+        return m_Player.GetHealth("", "Blood");
     }
 
     float GetEnergy()
@@ -73,7 +73,7 @@ class AIPlayerComponent
     string GetHandsItem()
     {
         if (!m_Player) return "";
-        EntityAI hands = m_Player.GetHumanInventory().GetEntityInHands();
+        EntityAI hands = m_Player.GetEntityInHands();
         if (hands)
             return hands.GetType();
         return "";

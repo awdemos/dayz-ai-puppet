@@ -19,6 +19,13 @@ class ActionType(Enum):
     RUN = "run"
     STOP = "stop"
     HEAL = "heal"
+    LOOT = "loot"
+    EAT = "eat"
+    DRINK = "drink"
+    STANCE = "stance"
+    EQUIP = "equip"
+    DROP = "drop"
+    ATTACK = "attack"
 
 
 @dataclass
