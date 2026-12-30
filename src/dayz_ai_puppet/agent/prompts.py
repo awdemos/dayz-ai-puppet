@@ -83,6 +83,7 @@ def format_game_state(
     nearby_entities: list[dict[str, Any]] | None = None,
     time_of_day: str = "",
     temperature: float = 36.0,
+    nearby_items: list[str] | None = None,
 ) -> str:
     lines = [
         f"Health: {health:.0f}% | Blood: {blood:.0f} | "
@@ -110,6 +111,9 @@ def format_game_state(
         )
         lines.append(f"Nearby: {entities_str}")
 
+    if nearby_items:
+        lines.append(f"Nearby ground loot: {', '.join(nearby_items[:12])}")
+
     if time_of_day:
         lines.append(f"Time: {time_of_day}")
 
@@ -122,7 +126,7 @@ You receive live telemetry from the server (no screenshot on planner ticks).
 Actively pursue your goal.
 
 Reply with ONLY a single JSON object and nothing else:
-{"thought": "short reason", "action": "move" | "look" | "stop", "params": {...}}
+{"thought":"short reason","action":"move|look|stop|loot|eat|drink|heal","params":{...}}
 
 Actions and params:
 - move: {"forward": <float -1..1>, "right": <float -1..1>, "duration": <float 0.5..6.0>}
@@ -131,6 +135,10 @@ Actions and params:
 - look: {"yaw": <float -180..180>}
   Rotates facing direction in place. Positive yaw turns RIGHT (clockwise), negative turns LEFT.
 - stop: {} halts current movement.
+- loot: {} picks up the nearest ground item within 15m into your inventory.
+- eat: {} consumes food from inventory to restore energy.
+- drink: {} consumes a drink from inventory to restore hydration.
+- heal: {} uses a bandage or medkit from inventory to restore health.
 
 How to read telemetry:
 - Position (x, y, z) is in meters: +X is East, +Z is North, and y is elevation above sea level.
@@ -152,4 +160,6 @@ Survival and goal rules:
 to travel steadily.
 4. Never swim into open water. Always keep position elevation above 1.5m where possible.
 5. Avoid Zombie/Player entities nearby by turning and moving away from their bearing.
+6. Survival before long trips: loot ground items near houses, eat and drink
+   when supplies exist, and heal when hurt.
 """

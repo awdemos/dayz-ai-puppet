@@ -95,6 +95,7 @@ class AIStateExporter
     static void ExportNearby(PlayerBase player, AIStateData state, vector pos)
     {
         state.nearby_entities.Clear();
+        state.nearby_items.Clear();
         array<Object> objects = new array<Object>();
         GetGame().GetObjectsAtPosition(pos, 45.0, objects, null);
 
@@ -140,6 +141,30 @@ class AIStateExporter
             info.direction = CompassLabel(bearing);
             state.nearby_entities.Insert(info);
         }
+
+        foreach (Object obj2 : objects)
+        {
+            if (state.nearby_items.Count() >= 12)
+                break;
+            ItemBase groundItem = ItemBase.Cast(obj2);
+            if (!groundItem)
+                continue;
+
+            vector ip = groundItem.GetPosition();
+            float idxx = ip[0] - pos[0];
+            float idzz = ip[2] - pos[2];
+            float idist = Math.Sqrt(idxx * idxx + idzz * idzz);
+            if (idist < 0.5 || idist > 45.0)
+                continue;
+
+            float ibearing = Math.Atan2(idxx, idzz) * Math.RAD2DEG;
+            if (ibearing < 0)
+                ibearing += 360.0;
+
+            int idistInt = (int)Math.Round(idist);
+            string entry = string.Format("%1 (%2m %3)", groundItem.GetType(), idistInt.ToString(), CompassLabel(ibearing));
+            state.nearby_items.Insert(entry);
+        }
     }
 
     static string CompassLabel(float bearingDeg)
@@ -169,6 +194,7 @@ class AIStateData
     string hands_item;
     ref array<string> inventory = new array<string>();
     ref array<AINearbyEntity> nearby_entities = new array<AINearbyEntity>();
+    ref array<string> nearby_items = new array<string>();
     float recent_damage;
     float max_health = 100.0;
     string time_of_day;

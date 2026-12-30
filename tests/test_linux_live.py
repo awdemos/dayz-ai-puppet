@@ -437,3 +437,47 @@ class TestTisyNavigation:
         data = json.loads(cmd_file.read_text())
         assert data["yaw_delta"] == 60.0
         _time.time()
+
+
+class TestSurvivalBridgeActions:
+    def test_loot_eat_drink_heal_commands_via_bridge(self, tmp_path):
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        cmd_file = tmp_path / "command.json"
+        settings = Settings(
+            server_command_file=str(cmd_file), kimi_api_key="x", input_backend="uinput"
+        )
+        with patch("dayz_ai_puppet.loop.DayZAgent"):
+            loop = DayZAILoop(settings)
+        loop.input_ctrl = MagicMock()
+
+        expected = [
+            (ActionType.LOOT, "loot"),
+            (ActionType.INTERACT, "loot"),
+            (ActionType.EAT, "eat"),
+            (ActionType.DRINK, "drink"),
+            (ActionType.HEAL, "heal"),
+        ]
+        last_seq = 0
+        for atype, name in expected:
+            loop._execute_action(Action(type=atype, params={}))
+            data = json.loads(cmd_file.read_text())
+            assert data["action"] == name
+            assert data["seq"] > last_seq
+            last_seq = data["seq"]
+        loop.input_ctrl.toggle_inventory.assert_not_called()
+        loop.input_ctrl.interact.assert_not_called()
+
+    def test_nearby_items_in_state_and_prompt(self):
+        raw = GameState(nearby_items=["Pear (4m N)", "KitchenKnife (9m NE)"]).to_dict()
+        assert raw["nearby_items"] == ["Pear (4m N)", "KitchenKnife (9m NE)"]
+        client = ServerStateClient(url="", fallback_file="")
+        parsed = client._parse_state({"position": [1, 2, 3], "nearby_items": ["Apple (2m W)"]})
+        assert parsed.nearby_items == ["Apple (2m W)"]
+
+        from dayz_ai_puppet.agent.prompts import format_game_state
+
+        txt = format_game_state(
+            100, 5000, 500, 500, nearby_items=["Pear (4m N)", "KitchenKnife (9m NE)"]
+        )
+        assert "Pear (4m N)" in txt and "KitchenKnife (9m NE)" in txt

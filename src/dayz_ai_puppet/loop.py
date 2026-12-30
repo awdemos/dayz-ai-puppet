@@ -251,11 +251,27 @@ class DayZAILoop:
         p = action.params
 
         if self.settings.server_command_file and atype in (
-            ActionType.MOVE, ActionType.LOOK, ActionType.STOP, ActionType.RUN,
+            ActionType.MOVE,
+            ActionType.LOOK,
+            ActionType.STOP,
+            ActionType.RUN,
+            ActionType.LOOT,
+            ActionType.INTERACT,
+            ActionType.EAT,
+            ActionType.DRINK,
+            ActionType.HEAL,
         ):
             if atype == ActionType.STOP:
                 self._send_server_command("stop")
                 self.input_ctrl.emergency_stop()
+            elif atype in (ActionType.LOOT, ActionType.INTERACT):
+                self._send_server_command("loot")
+            elif atype == ActionType.EAT:
+                self._send_server_command("eat")
+            elif atype == ActionType.DRINK:
+                self._send_server_command("drink")
+            elif atype == ActionType.HEAL:
+                self._send_server_command("heal")
             elif atype == ActionType.LOOK:
                 yaw_deg = max(-180.0, min(180.0, float(p.get("yaw", 0))))
                 self._send_server_command("move", 0.0, 0.0, yaw_deg)
