@@ -24,6 +24,7 @@ class GameState:
     position: tuple[float, float, float] = (0.0, 0.0, 0.0)
     direction: tuple[float, float, float] = (1.0, 0.0, 0.0)
     nearby_entities: list[dict[str, Any]] = field(default_factory=list)
+    nearby_items: list[str] = field(default_factory=list)
     inventory: list[str] = field(default_factory=list)
     hands_item: str = ""
     bleeding: bool = False
@@ -48,6 +49,7 @@ class GameState:
             "position": list(self.position),
             "direction": list(self.direction),
             "nearby_entities": self.nearby_entities,
+            "nearby_items": self.nearby_items,
             "inventory": self.inventory,
             "hands_item": self.hands_item,
             "bleeding": self.bleeding,
@@ -114,6 +116,7 @@ class ServerStateClient:
                 float(direction[2]),
             ) if direction else (1.0, 0.0, 0.0),
             nearby_entities=data.get("nearby_entities", []),
+            nearby_items=data.get("nearby_items", []),
             inventory=data.get("inventory", []),
             hands_item=data.get("hands_item", ""),
             bleeding=bool(data.get("bleeding", False)),

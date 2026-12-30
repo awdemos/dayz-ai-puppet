@@ -126,6 +126,7 @@ class DayZAgent:
                 nearby_entities=game_state.get("nearby_entities", []),
                 time_of_day=game_state.get("time_of_day", ""),
                 temperature=game_state.get("temperature", 36.0),
+                nearby_items=game_state.get("nearby_items", []),
             )
             state_text += (
                 f"\nTelemetry: ground_height={game_state.get('ground_height', 0):.2f}m, "

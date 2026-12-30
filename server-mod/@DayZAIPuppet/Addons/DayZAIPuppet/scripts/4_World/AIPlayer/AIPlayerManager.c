@@ -209,6 +209,148 @@ class AIPlayerManager
         return true;
     }
 
+    void DoLoot(PlayerBase player)
+    {
+        vector pos = player.GetPosition();
+        array<Object> objects = new array<Object>();
+        GetGame().GetObjectsAtPosition(pos, 15.0, objects, null);
+        ItemBase best = null;
+        float bestDist = 999.0;
+        foreach (Object obj : objects)
+        {
+            ItemBase item = ItemBase.Cast(obj);
+            if (!item)
+                continue;
+            vector ip = item.GetPosition();
+            float ddx = ip[0] - pos[0];
+            float ddz = ip[2] - pos[2];
+            float dist = Math.Sqrt(ddx * ddx + ddz * ddz);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = item;
+            }
+        }
+        if (!best)
+        {
+            Print("[DayZAIPuppet] Bridge loot: no ground items within 15m");
+            return;
+        }
+        string itemType = best.GetType();
+        EntityAI created = player.GetInventory().CreateInInventory(itemType);
+        if (created)
+        {
+            GetGame().ObjectDelete(best);
+            Print("[DayZAIPuppet] Bridge loot: picked up " + itemType + " from ground");
+        }
+        else
+        {
+            Print("[DayZAIPuppet] Bridge loot: inventory full, could not take " + itemType);
+        }
+    }
+
+    EntityAI FindFirstOfTypes(PlayerBase player, array<string> types)
+    {
+        array<EntityAI> items = new array<EntityAI>();
+        player.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
+        for (int i = 0; i < items.Count(); i++)
+        {
+            EntityAI it = items.Get(i);
+            if (!it)
+                continue;
+            string t = it.GetType();
+            for (int j = 0; j < types.Count(); j++)
+            {
+                if (t == types.Get(j))
+                    return it;
+            }
+        }
+        return null;
+    }
+
+    void DoEat(PlayerBase player)
+    {
+        array<string> foods = new array<string>();
+        foods.Insert("Pear");
+        foods.Insert("Apple");
+        foods.Insert("Banana");
+        foods.Insert("Orange");
+        foods.Insert("Tomato");
+        foods.Insert("Potato");
+        foods.Insert("BellPepper");
+        foods.Insert("BakedBeansCan");
+        foods.Insert("PeachesCan");
+        foods.Insert("SpaghettiCan");
+        foods.Insert("Lunchmeat");
+        foods.Insert("SardinesCan");
+        foods.Insert("TunaCan");
+        foods.Insert("CannedPork");
+        foods.Insert("Crackers");
+        foods.Insert("ChocolateBar");
+        foods.Insert("Rice");
+        EntityAI food = FindFirstOfTypes(player, foods);
+        if (!food)
+        {
+            Print("[DayZAIPuppet] Bridge eat: no food in inventory");
+            return;
+        }
+        string ft = food.GetType();
+        GetGame().ObjectDelete(food);
+        float ne = player.GetStatEnergy().Get() + 180.0;
+        if (ne > 1000.0)
+            ne = 1000.0;
+        player.GetStatEnergy().Set(ne);
+        Print("[DayZAIPuppet] Bridge eat: consumed " + ft + ", energy now " + ne);
+    }
+
+    void DoDrink(PlayerBase player)
+    {
+        array<string> drinks = new array<string>();
+        drinks.Insert("SodaCan_Cola");
+        drinks.Insert("SodaCan_Pipsi");
+        drinks.Insert("SodaCan_Spite");
+        drinks.Insert("SodaCan_Kvass");
+        drinks.Insert("WaterBottle");
+        drinks.Insert("Canteen");
+        drinks.Insert("BottleVodka");
+        EntityAI drink = FindFirstOfTypes(player, drinks);
+        if (!drink)
+        {
+            Print("[DayZAIPuppet] Bridge drink: no drink in inventory");
+            return;
+        }
+        string dt = drink.GetType();
+        GetGame().ObjectDelete(drink);
+        float nw = player.GetStatWater().Get() + 220.0;
+        if (nw > 1500.0)
+            nw = 1500.0;
+        player.GetStatWater().Set(nw);
+        Print("[DayZAIPuppet] Bridge drink: consumed " + dt + ", water now " + nw);
+    }
+
+    void DoHeal(PlayerBase player)
+    {
+        array<string> meds = new array<string>();
+        meds.Insert("BandageDressing");
+        meds.Insert("Bandage");
+        meds.Insert("FirstAidKit");
+        meds.Insert("EmergencyDressing");
+        meds.Insert("Painkillers");
+        EntityAI med = FindFirstOfTypes(player, meds);
+        if (!med)
+        {
+            Print("[DayZAIPuppet] Bridge heal: no med item in inventory");
+            return;
+        }
+        string mt = med.GetType();
+        GetGame().ObjectDelete(med);
+        float nh = player.GetHealth("", "") + 25.0;
+        if (nh > 100.0)
+            nh = 100.0;
+        player.SetHealth("", "", nh);
+        Print("[DayZAIPuppet] Bridge heal: used " + mt + ", health now " + nh);
+    }
+
     void TickControl()
     {
         if (!m_AIPlayer)
@@ -227,6 +369,24 @@ class AIPlayerManager
                 {
                     m_MoveRemaining = 0.0;
                     m_StrafeRemaining = 0.0;
+                }
+                else if (data.action == "loot")
+                {
+                    m_MoveRemaining = 0.0;
+                    m_StrafeRemaining = 0.0;
+                    DoLoot(m_AIPlayer);
+                }
+                else if (data.action == "eat")
+                {
+                    DoEat(m_AIPlayer);
+                }
+                else if (data.action == "drink")
+                {
+                    DoDrink(m_AIPlayer);
+                }
+                else if (data.action == "heal")
+                {
+                    DoHeal(m_AIPlayer);
                 }
                 else
                 {
