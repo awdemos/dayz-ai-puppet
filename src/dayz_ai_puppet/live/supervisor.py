@@ -23,6 +23,8 @@ from dayz_ai_puppet.live.voice import VoiceSystem
 from dayz_ai_puppet.memory.experience import ExperienceMemory
 from dayz_ai_puppet.navigation.gps import GPSNavigator
 
+DRONE_MOUNT_HOLD_FLAG = "/var/home/a/dayz-server/profiles/DayZAIPuppet/drone_mount_hold.flag"
+
 log = logging.getLogger(__name__)
 
 SERVER_DIR = Path("/var/home/a/dayz-server")
@@ -354,7 +356,11 @@ class LiveRuntime:
 
             if live_game:
                 wid = self.wm.find_dayz_window()
-                if wid is not None and self._client_is_frozen(wid, time.monotonic()):
+                if (
+                    wid is not None
+                    and not Path(DRONE_MOUNT_HOLD_FLAG).exists()
+                    and self._client_is_frozen(wid, time.monotonic())
+                ):
                     log.warning("Frozen DayZ client frame detected; restarting client cleanly")
                     self._audit({"ts": round(time.time(), 3), "event": "client_frozen_restart"})
                     cleanup_stale_dayz_client_processes()
@@ -652,7 +658,12 @@ class LiveRuntime:
                     )
 
                 mode_written = ""
-                if dec.action is not None:
+                mount_hold = self._drone_mount_hold()
+                if dec.action is not None and not (
+                    mount_hold
+                    and dec.action.get("action")
+                    in ("move", "look", "run", "stance", "loot", "drop")
+                ):
                     self.bridge.apply_dict(dec.action)
                     self._audit(
                         {
@@ -681,7 +692,14 @@ class LiveRuntime:
                             dec.action is not None or speaking
                         )
                         self.last_llm_action = act
-                        if not stale_move:
+                        llm_blocked = mount_hold and act.get("action") in (
+                            "move",
+                            "look",
+                            "run",
+                            "loot",
+                            "drop",
+                        )
+                        if not stale_move and not llm_blocked:
                             if act.get("action") == "drone":
                                 dp = dict(act.get("params") or {})
                                 dp["_x"] = pos[0]
@@ -715,6 +733,20 @@ class LiveRuntime:
                 self._stop_event.wait(sleep_s)
         finally:
             self.shutdown()
+
+    def _drone_mount_hold(self) -> bool:
+        try:
+            active = Path(DRONE_MOUNT_HOLD_FLAG).exists()
+        except OSError:
+            active = False
+        prev = getattr(self, "_mount_hold_prev", False)
+        self._mount_hold_prev = active
+        if active and not prev:
+            try:
+                self.bridge.send("stop")
+            except Exception:
+                pass
+        return active
 
     def _drone_planner_context(self, pos: tuple[float, float, float]) -> dict[str, Any]:
         raw = self.bridge.drone_state_snapshot()

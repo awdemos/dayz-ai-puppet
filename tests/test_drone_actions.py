@@ -75,3 +75,35 @@ def test_drone_goto_explicit_coords_and_distance_m_alias(tmp_path):
         {"op": "goto", "heading_bearing": 0.0, "distance_m": 120.0, "_x": 100.0, "_z": 200.0},
     )
     assert abs(r2["x"] - 100.0) < 0.05 and abs(r2["z"] - 320.0) < 0.05
+
+
+def test_drone_return_op_targets_ai_live_position(tmp_path):
+    b, _, _ = _bridge(tmp_path)
+    r = b.apply("drone", {"op": "return", "_x": 13100.0, "_z": 5020.0})
+    assert r["action"] == "return_land"
+    assert r["x"] == 13100.0 and r["z"] == 5020.0
+    r2 = b.apply("drone", {"op": "return", "_x": 13100.0, "_z": 5020.0, "x": 13150.0, "z": 5050.0})
+    assert r2["x"] == 13150.0 and r2["z"] == 5050.0
+
+
+def test_supervisor_drone_mount_hold_sends_stop_on_rising_edge(tmp_path, monkeypatch):
+    from dayz_ai_puppet.live import supervisor as sup_mod
+
+    monkeypatch.setattr(sup_mod, "DRONE_MOUNT_HOLD_FLAG", str(tmp_path / "hold.flag"))
+    flag = tmp_path / "hold.flag"
+    sent = []
+
+    fake = object.__new__(sup_mod.LiveRuntime)
+
+    class B:
+        def send(self, action, *a, **kw):
+            sent.append(action)
+
+    fake.bridge = B()
+    fake._mount_hold_prev = False
+    assert fake._drone_mount_hold() is False
+    flag.write_text("1")
+    assert fake._drone_mount_hold() is True
+    assert sent == ["stop"]
+    assert fake._drone_mount_hold() is True
+    assert sent == ["stop"]
