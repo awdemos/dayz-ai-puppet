@@ -683,7 +683,9 @@ class LiveRuntime:
                         is_move = act.get("action") == "move"
                         if is_move and "heading_bearing" not in (act.get("params") or {}):
                             act.setdefault("params", {})["heading_bearing"] = round(wbearing, 1)
-                        stale_move = is_move and (dec.action is not None or speaking)
+                        stale_move = (
+                            is_move or act.get("action") == "loot"
+                        ) and (dec.action is not None or speaking)
                         self.last_llm_action = act
                         if not stale_move:
                             self.bridge.apply_dict(act)
