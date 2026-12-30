@@ -5,7 +5,8 @@ class TestActionType:
     def test_all_values(self):
         expected = {
             "move", "look", "interact", "inventory", "shoot",
-            "crouch", "prone", "run", "stop", "heal",
+            "crouch", "prone", "run", "stop", "heal", "loot", "eat", "drink",
+            "stance", "equip", "drop", "attack",
         }
         actual = {t.value for t in ActionType}
         assert actual == expected
