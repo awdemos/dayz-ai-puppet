@@ -640,3 +640,8 @@ class TestLookThrottleAndAuditLog:
         assert rec["goal"] == "Learn survival skills"
         assert rec["stance"] == "crouch"
         assert rec["coach_or_bridge"]["action"] == "equip"
+
+
+def test_zombies_killed_state_parse_and_export():
+    st = ServerStateClient(url="")._parse_state({"position": [1, 2, 3], "zombies_killed": 2})
+    assert st.zombies_killed == 2 and st.to_dict()["zombies_killed"] == 2

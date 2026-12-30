@@ -23,6 +23,8 @@ class AIPlayerManager
     protected float m_MaxCommandDistance = 60.0;
     protected bool m_AutoEscapeWater = true;
     protected bool m_LogCommands = true;
+    protected int m_ZombiesKilled = 0;
+    protected array<ZombieBase> m_TrackedZombies = new array<ZombieBase>();
     protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
@@ -280,7 +282,7 @@ class AIPlayerManager
     void ExportState()
     {
         if (m_AIPlayer)
-            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult);
+            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult, m_ZombiesKilled);
         else if (!m_ExportRunning)
             AIStateExporter.ExportDisconnected();
     }
@@ -564,6 +566,67 @@ class AIPlayerManager
         Print("[DayZAIPuppet] Bridge heal: " + m_LastResult);
     }
 
+    void DoSpawnTrainingZombie(PlayerBase player, string param)
+    {
+        vector pos = player.GetPosition();
+        string ztype = "ZmbM_CitizenASkinny_Blue";
+        if (param != "")
+            ztype = param;
+
+        vector fwd = RotateForwardYaw(player.GetDirection(), 0.0);
+        vector sp = Vector(pos[0] + fwd[0] * 8.0, pos[1], pos[2] + fwd[2] * 8.0);
+        for (int k = 0; k < 4; k++)
+        {
+            vector d = RotateForwardYaw(fwd, k * 45.0);
+            float tx = pos[0] + d[0] * 8.0;
+            float tz = pos[2] + d[2] * 8.0;
+            float sy = GetGame().SurfaceY(tx, tz);
+            if (sy >= 1.5)
+            {
+                sp = Vector(tx, sy + 0.3, tz);
+                break;
+            }
+        }
+
+        Object obj = GetGame().CreateObject(ztype, sp, false, true);
+        ZombieBase zb = ZombieBase.Cast(obj);
+        if (zb)
+        {
+            m_TrackedZombies.Insert(zb);
+            m_LastResult = "spawned training zombie " + ztype + " (active AI)";
+        }
+        else
+        {
+            m_LastResult = "spawn_zombie failed to create class " + ztype;
+        }
+
+        EntityAI hands = player.GetHumanInventory().GetEntityInHands();
+        if (!hands)
+            player.GetHumanInventory().CreateInHands("KitchenKnife");
+        Print("[DayZAIPuppet] Bridge spawn_zombie: " + m_LastResult);
+    }
+
+    void UpdateTrackedKills()
+    {
+        for (int i = m_TrackedZombies.Count() - 1; i >= 0; i--)
+        {
+            ZombieBase z = m_TrackedZombies.Get(i);
+            bool dead = false;
+            if (!z)
+                dead = true;
+            else if (z.GetHealth("", "") <= 0.0)
+                dead = true;
+
+            if (dead)
+            {
+                m_ZombiesKilled++;
+                m_TrackedZombies.Remove(i);
+                m_LastResult = "KILLED training zombie! total kills=" + m_ZombiesKilled.ToString();
+                Print("[DayZAIPuppet] Zombie killed by puppet. Total kills=" + m_ZombiesKilled.ToString());
+            }
+        }
+    }
+
     ZombieBase FindNearestZombie(PlayerBase player, float radius)
     {
         vector pos = player.GetPosition();
@@ -765,6 +828,12 @@ class AIPlayerManager
                 {
                     SetPuppetStance(m_AIPlayer, data.param);
                 }
+                else if (data.action == "spawn_zombie")
+                {
+                    m_MoveRemaining = 0.0;
+                    m_StrafeRemaining = 0.0;
+                    DoSpawnTrainingZombie(m_AIPlayer, data.param);
+                }
                 else if (data.action == "attack")
                 {
                     DoAttackMelee(m_AIPlayer);
@@ -815,6 +884,8 @@ class AIPlayerManager
         {
             m_AIPlayer.SetDirection(Vector(SinDeg(m_TargetBearing), 0.0, CosDeg(m_TargetBearing)));
         }
+
+        UpdateTrackedKills();
 
         vector curDir = m_AIPlayer.GetDirection();
         vector fwd = RotateForwardYaw(curDir, 0.0);

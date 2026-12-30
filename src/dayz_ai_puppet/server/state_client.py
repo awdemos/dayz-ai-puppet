@@ -37,6 +37,7 @@ class GameState:
     terrain_ahead_20: float = 50.0
     stance: str = "stand"
     last_action_result: str = ""
+    zombies_killed: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +46,7 @@ class GameState:
             "terrain_ahead_20": self.terrain_ahead_20,
             "stance": self.stance,
             "last_action_result": self.last_action_result,
+            "zombies_killed": self.zombies_killed,
             "health": self.health,
             "blood": self.blood,
             "energy": self.energy,
@@ -133,6 +135,7 @@ class ServerStateClient:
             terrain_ahead_20=float(data.get("terrain_ahead_20", 50.0)),
             stance=str(data.get("stance", "stand")),
             last_action_result=str(data.get("last_action_result", "")),
+            zombies_killed=int(data.get("zombies_killed", 0)),
         )
 
     def _read_file_state(self) -> GameState:
