@@ -44,6 +44,8 @@ modded class MissionServer
         else
         {
             Print("[DayZAIPuppet] Puppet client mode: waiting for connected player");
+            float interval = m_AIExportInterval;
+            GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(StartPuppetWatcherDelayed, 3000, false, interval);
         }
     }
 
@@ -79,6 +81,11 @@ modded class MissionServer
     {
         AIPlayerManager.GetInstance().UnbindClientPlayer(player);
         super.OnClientDisconnectedEvent(identity, player, logoutTime, authFailed);
+    }
+
+    void StartPuppetWatcherDelayed(float exportInterval)
+    {
+        AIPlayerManager.GetInstance().StartPuppetWatcher(exportInterval);
     }
 
     void SpawnStandaloneAI(vector position, float exportInterval)
