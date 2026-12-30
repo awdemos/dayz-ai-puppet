@@ -361,3 +361,28 @@ def test_handshake_ack_prioritized_over_older_plain_chat():
     ]
     c, _ = select_social_candidate(entries, "bot1", (0, 0, 0), set(), False, True, 1005.0)
     assert c is not None and c.get("ack_type") == "accept_alliance"
+
+
+def test_human_message_prioritized_over_bot_proposals_and_chat():
+    entries = [
+        {
+            "ts": 10.0,
+            "bot_id": "bot2",
+            "text": "ally?",
+            "to_id": "bot1",
+            "proposal_type": "alliance",
+            "pos": [],
+        },
+        {"ts": 11.0, "bot_id": "bot3", "text": "hi", "to_id": "bot1", "pos": []},
+        {
+            "ts": 12.0,
+            "bot_id": "human_77",
+            "text": "Ember over here",
+            "to_id": "",
+            "pos": [0, 0, 0],
+        },
+    ]
+    c, _ = select_social_candidate(
+        entries, "bot1", (0, 0, 0), set(), False, False, 20.0, human_ok=True
+    )
+    assert c is not None and c["bot_id"] == "human_77"
