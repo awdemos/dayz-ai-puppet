@@ -142,8 +142,8 @@ class AIServerBot : AIPlayerManager
             m_LastResult = "trade gift skipped: unsupported or missing item";
             return;
         }
-        EntityAI owned = FindInvItem(m_AIPlayer, itemType, 0);
-        if (owned)
+        EntityAI ownItem = FindInvItem(m_AIPlayer, itemType, 0);
+        if (ownItem)
         {
             DoDrop(m_AIPlayer, itemType);
             return;
