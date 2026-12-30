@@ -159,6 +159,15 @@ def parse_batch_agents(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 def command_to_wire(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     p = params or {}
+    if action == "drop_trade_gift":
+        return {
+            "action": "drop_trade_gift",
+            "param": str(p.get("item", "Pear"))[:40],
+            "distance": 0.0,
+            "right": 0.0,
+            "yaw_delta": 0.0,
+            "heading_bearing": -1.0,
+        }
     act = action if action in ALLOWED_BRIDGE_ACTIONS else "stop"
     w: dict[str, Any] = {
         "action": act,
@@ -835,14 +844,14 @@ class BotSupervisor:
         return tag or "another survivor"
 
     def _queue_trade_drop(self, ag: BotAgent, item: str, speaker_id: str, now: float) -> bool:
-        if not item or item not in (ag.status.get("inventory") or []):
+        if not item:
             return False
         marker = f"{speaker_id}:{int(now)}:{item}"
         rel = ag.book.get(speaker_id)
         if marker in rel.executed_trades:
             return False
         ag.book.mark_trade_executed(speaker_id, marker)
-        self._queue_action(ag, {"action": "drop", "params": {"item": item}})
+        self._queue_action(ag, {"action": "drop_trade_gift", "params": {"item": item}})
         return True
 
     def _queue_game_chat(self, ag: BotAgent, text: str, to_id: str) -> None:
@@ -1008,7 +1017,7 @@ class BotSupervisor:
             "propose_non_aggression": f"Offer a peaceful truce to {label_target}: no fighting.",
             "accept_trade": (
                 f"You dropped {trade_item_txt} for {label_target} in a trade. "
-                "Tell them to grab it and what you hope for."
+                "Tell them it is on the ground for them and what you hope for in return."
             ),
             "confirmed_trade": f"{label_target} accepted your trade. Confirm briefly.",
             "propose_trade": f"Offer {prop_item_txt} to trade with {label_target}.",

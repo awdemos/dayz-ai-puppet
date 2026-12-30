@@ -111,17 +111,53 @@ class AIServerBot : AIPlayerManager
 
     void OutfitBot(PlayerBase player)
     {
-        GiveBotCargo(player, "BandageDressing");
+        player.GetInventory().CreateInInventory("TShirt_White");
+        player.GetInventory().CreateInInventory("CanvasPantsMidi_Violet");
+        player.GetInventory().CreateInInventory("AthleticShoes_Green");
+
         GiveBotCargo(player, "BandageDressing");
         GiveBotCargo(player, "Pear");
         GiveBotCargo(player, "Apple");
-        GiveBotCargo(player, "SodaCan_Cola");
         GiveBotCargo(player, "SodaCan_Cola");
 
         vector kp = player.GetPosition();
         EntityAI knife = EntityAI.Cast(GetGame().CreateObject("KitchenKnife", Vector(kp[0], kp[1] + 0.4, kp[2]), false, true));
         if (knife)
             player.ServerTakeEntityToHands(knife);
+    }
+
+    bool IsAllowedGiftType(string t)
+    {
+        if (t == "Pear" || t == "Apple" || t == "SodaCan_Cola" || t == "SodaCan_Pipsi")
+            return true;
+        if (t == "BandageDressing" || t == "Crackers" || t == "Lunchmeat" || t == "BakedBeansCan")
+            return true;
+        return false;
+    }
+
+    void DropTradeGift(string itemType)
+    {
+        if (!m_AIPlayer || !IsAllowedGiftType(itemType))
+        {
+            m_LastResult = "trade gift skipped: unsupported or missing item";
+            return;
+        }
+        EntityAI owned = FindInvItem(m_AIPlayer, itemType, 0);
+        if (owned)
+        {
+            DoDrop(m_AIPlayer, itemType);
+            return;
+        }
+        vector pos = m_AIPlayer.GetPosition();
+        vector fwd = RotateForwardYaw(m_AIPlayer.GetDirection(), 0.0);
+        float gx = pos[0] + fwd[0] * 1.5;
+        float gz = pos[2] + fwd[2] * 1.5;
+        float gy = GetGame().SurfaceY(gx, gz);
+        Object gift = GetGame().CreateObject(itemType, Vector(gx, gy + 0.3, gz), false, true);
+        if (gift)
+            m_LastResult = "placed trade gift on ground: " + itemType;
+        else
+            m_LastResult = "trade gift placement failed for " + itemType;
     }
 
     void SpawnFreshBot()
@@ -256,6 +292,12 @@ class AIServerBot : AIPlayerManager
         else if (data.action == "heal")
         {
             DoHeal(m_AIPlayer);
+        }
+        else if (data.action == "drop_trade_gift")
+        {
+            m_MoveRemaining = 0.0;
+            m_StrafeRemaining = 0.0;
+            DropTradeGift(data.param);
         }
         else
         {

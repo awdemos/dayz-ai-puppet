@@ -451,3 +451,8 @@ def test_poll_frost_bridge_ingests_new_voice_lines_once(tmp_path, monkeypatch):
     texts2 = [s["text"] for s in sup.feed.snapshot(10) if s.get("kind") == "human_voice"]
     assert texts2 == texts
     sup.stop()
+
+
+def test_drop_trade_gift_wire():
+    w = command_to_wire("drop_trade_gift", {"item": "Pear"})
+    assert w["action"] == "drop_trade_gift" and w["param"] == "Pear"
