@@ -96,24 +96,32 @@ class AIServerBot : AIPlayerManager
         }
     }
 
+    void GiveBotCargo(PlayerBase player, string type)
+    {
+        if (!player)
+            return;
+        vector p = player.GetPosition();
+        EntityAI ent = EntityAI.Cast(GetGame().CreateObject(type, Vector(p[0], p[1] + 0.4, p[2]), false, true));
+        if (!ent)
+            return;
+        bool ok = player.GetInventory().TakeEntityToTargetInventory(InventoryMode.SERVER, player, FindInventoryLocationType.CARGO, ent);
+        if (!ok)
+            GetGame().ObjectDelete(ent);
+    }
+
     void OutfitBot(PlayerBase player)
     {
-        player.GetInventory().CreateInInventory("TShirt_White");
-        player.GetInventory().CreateInInventory("CanvasPantsMidi_Violet");
-        player.GetInventory().CreateInInventory("AthleticShoes_Green");
-        player.GetInventory().CreateInInventory("Raincoat_Orange");
+        GiveBotCargo(player, "BandageDressing");
+        GiveBotCargo(player, "BandageDressing");
+        GiveBotCargo(player, "Pear");
+        GiveBotCargo(player, "Apple");
+        GiveBotCargo(player, "SodaCan_Cola");
+        GiveBotCargo(player, "SodaCan_Cola");
 
-        EntityAI knife = player.GetHumanInventory().CreateInHands("KitchenKnife");
-        if (!knife)
-            player.GetInventory().CreateInInventory("KitchenKnife");
-
-        player.GetInventory().CreateInInventory("BandageDressing");
-        player.GetInventory().CreateInInventory("BandageDressing");
-        player.GetInventory().CreateInInventory("BandageDressing");
-        player.GetInventory().CreateInInventory("Pear");
-        player.GetInventory().CreateInInventory("Apple");
-        player.GetInventory().CreateInInventory("SodaCan_Cola");
-        player.GetInventory().CreateInInventory("SodaCan_Cola");
+        vector kp = player.GetPosition();
+        EntityAI knife = EntityAI.Cast(GetGame().CreateObject("KitchenKnife", Vector(kp[0], kp[1] + 0.4, kp[2]), false, true));
+        if (knife)
+            player.ServerTakeEntityToHands(knife);
     }
 
     void SpawnFreshBot()
@@ -135,7 +143,6 @@ class AIServerBot : AIPlayerManager
             m_DeadAtMs = GetGame().GetTime();
             return;
         }
-        OutfitBot(m_AIPlayer);
         m_AIPlayer.GetStatEnergy().Set(650.0);
         m_AIPlayer.GetStatWater().Set(650.0);
         m_AIPlayer.SetHealth("", "", 100.0);
@@ -156,6 +163,7 @@ class AIServerBot : AIPlayerManager
         }
         m_AIPlayer.SetPosition(bestPos);
         m_SpawnMoveAnchor = bestPos;
+        OutfitBot(m_AIPlayer);
         m_MoveRemaining = 0.0;
         m_StrafeRemaining = 0.0;
         m_TargetBearing = -1.0;
