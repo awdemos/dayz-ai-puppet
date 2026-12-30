@@ -86,6 +86,8 @@ class LivePlanner:
         self._rr_lock = threading.Lock()
         self._rr_idx = 0
         self.endpoint_stats: dict[str, dict[str, float]] = {}
+        self._fail_streak: dict[str, int] = {}
+        self._open_until: dict[str, float] = {}
         self._extra_endpoints: list[tuple[str, Any, str]] = []
         urls: list[str] = []
         if extra_base_urls:
@@ -169,9 +171,13 @@ class LivePlanner:
         with self._rr_lock:
             start = self._rr_idx
             self._rr_idx = (self._rr_idx + 1) % len(eps)
+        now_m = time.monotonic()
+        ordered = [eps[(start + offset) % len(eps)] for offset in range(len(eps))]
+        healthy = [e for e in ordered if self._open_until.get(e[0], 0.0) <= now_m]
+        candidates = healthy if healthy else ordered
+
         last_exc: Exception | None = None
-        for offset in range(len(eps)):
-            url, client, model_id = eps[(start + offset) % len(eps)]
+        for url, client, model_id in candidates:
             st = self.endpoint_stats.setdefault(
                 url, {"calls": 0, "ok": 0, "fail": 0, "total_ms": 0.0, "ok_ms": 0.0}
             )
@@ -190,9 +196,14 @@ class LivePlanner:
                 st["ok"] += 1
                 st["total_ms"] += dt_ms
                 st["ok_ms"] = st.get("ok_ms", 0.0) + dt_ms
+                self._fail_streak[url] = 0
                 return (resp.choices[0].message.content or "").strip()
             except Exception as exc:
                 st["fail"] += 1
+                streak = self._fail_streak.get(url, 0) + 1
+                self._fail_streak[url] = streak
+                if streak >= 2:
+                    self._open_until[url] = time.monotonic() + 45.0
                 st["total_ms"] += (time.monotonic() - t0) * 1000.0
                 last_exc = exc
         assert last_exc is not None
