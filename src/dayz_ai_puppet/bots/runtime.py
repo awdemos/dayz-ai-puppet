@@ -645,9 +645,13 @@ class BotSupervisor:
                 best = name
         return best
 
-    def _queue_action(self, ag: BotAgent, action: dict[str, Any]) -> None:
+    def _queue_action(self, ag: BotAgent, action: dict[str, Any], force: bool = False) -> None:
+        now_m = time.monotonic()
+        pend = self._pending.get(ag.bot_id)
+        if pend is not None and not force and now_m - pend[1] < 4.0:
+            return
         w = command_to_wire(str(action.get("action", "stop")), action.get("params") or {})
-        self._pending[ag.bot_id] = (ag.next_seq(), time.monotonic(), w)
+        self._pending[ag.bot_id] = (ag.next_seq(), now_m, w)
 
     def _tick_agent_policy(
         self,
@@ -851,7 +855,7 @@ class BotSupervisor:
         if marker in rel.executed_trades:
             return False
         ag.book.mark_trade_executed(speaker_id, marker)
-        self._queue_action(ag, {"action": "drop_trade_gift", "params": {"item": item}})
+        self._queue_action(ag, {"action": "drop_trade_gift", "params": {"item": item}}, force=True)
         return True
 
     def _queue_game_chat(self, ag: BotAgent, text: str, to_id: str) -> None:
