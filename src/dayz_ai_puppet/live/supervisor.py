@@ -73,6 +73,91 @@ def scan_server_pids() -> list[int]:
     return out
 
 
+def pids_with_open_file(target: Path) -> set[int]:
+    target_str = str(target)
+    holders: set[int] = set()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        fd_dir = f"/proc/{entry}/fd"
+        try:
+            for fd in os.listdir(fd_dir):
+                try:
+                    if os.readlink(f"{fd_dir}/{fd}") == target_str:
+                        holders.add(int(entry))
+                        break
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return holders
+
+
+def cleanup_stale_dayz_client_processes() -> None:
+    prefix_token = "compatdata/221100"
+    wine_names = {
+        "wineserver",
+        "services.exe",
+        "winedevice.exe",
+        "explorer.exe",
+        "rpcss.exe",
+        "tabtip.exe",
+        "plugplay.exe",
+        "svchost.exe",
+        "conhost.exe",
+        "DayZ_BE.exe",
+        "DayZLauncher.exe",
+        "DayZ_x64.exe",
+    }
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == os.getpid():
+            continue
+        try:
+            comm = Path(f"/proc/{pid}/comm").read_text().strip()
+            if comm in ("python", "python3", "steam", "bash", "sh"):
+                continue
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+            argv = [x.decode("utf-8", errors="replace") for x in raw.split(b"\0") if x]
+            if not argv:
+                continue
+            bases = {os.path.basename(a.replace("\\", "/")) for a in argv}
+            joined = " ".join(argv)
+            env_raw = Path(f"/proc/{pid}/environ").read_bytes().decode("utf-8", errors="replace")
+            in_prefix = prefix_token in env_raw or prefix_token in joined
+            if comm == "DayZ_x64.exe" or bases & {"DayZ_x64.exe"}:
+                continue
+            if comm in wine_names or (bases & wine_names) or (
+                "wineserver" in comm and in_prefix
+            ):
+                if in_prefix or (bases & {"DayZ_BE.exe", "DayZLauncher.exe", "DayZ_x64.exe"}):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                continue
+            if "SteamLaunch" in joined and "AppId=221100" in joined:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+
+    lock_path = Path(
+        "/var/home/a/.var/app/com.valvesoftware.Steam/.var/app/com.valvesoftware.Steam/"
+        ".local/share/Steam/steamapps/compatdata/221100/pfx/drive_c/users/steamuser/"
+        "AppData/Local/DayZ/DataCache/cache_lock"
+    )
+    try:
+        if lock_path.exists() and not pids_with_open_file(lock_path):
+            lock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 class LiveRuntime:
     def __init__(self, settings: Any, duration_s: float = 0.0) -> None:
         self.settings = settings
@@ -208,6 +293,7 @@ class LiveRuntime:
         started = time.time()
         last_play_click = 0.0
         last_launch_ts = 0.0
+        live_game_first_seen = 0.0
 
         def _launch_client_unit() -> None:
             unit = f"dayz-client-launch-{int(time.time())}.service"
@@ -239,7 +325,8 @@ class LiveRuntime:
 
         server_check_counter = 0
         while time.time() - started < 320.0 and self._running and not self._stop_event.is_set():
-            time.sleep(4.0)
+            self._write_status(self.bridge.get_state(), mode="reconnecting_client")
+            self._stop_event.wait(4.0)
             server_check_counter += 1
             if server_check_counter >= 4:
                 server_check_counter = 0
@@ -248,10 +335,13 @@ class LiveRuntime:
                     return False
 
             gs = self.bridge.get_state()
+            self._current_gs = gs
+            self._last_mode = "reconnecting_client"
             if gs.connected and gs.health > 0:
                 self.wm.place_and_focus()
                 self._placed_window = True
                 log.info("Client connected and bound (pos=%s)", gs.position)
+                self._write_status(gs, mode="connected")
                 return True
 
             now = time.monotonic()
@@ -259,12 +349,21 @@ class LiveRuntime:
             launcher_pids = scan_pids_for_exe("DayZLauncher.exe")
             lw = self.wm.find_launcher_window()
 
+            if live_game:
+                if live_game_first_seen == 0.0:
+                    live_game_first_seen = time.monotonic()
+                elif time.monotonic() - live_game_first_seen > 180.0:
+                    log.warning("Client running >180s without server bind; restarting client")
+                    cleanup_stale_dayz_client_processes()
+                    live_game_first_seen = 0.0
+                    last_launch_ts = time.monotonic()
+                    continue
+            else:
+                live_game_first_seen = 0.0
+
             if not live_game and not launcher_pids and time.monotonic() - last_launch_ts > 25.0:
-                for pid in scan_pids_for_exe("DayZ_BE.exe"):
-                    try:
-                        os.kill(pid, signal.SIGTERM)
-                    except Exception:
-                        pass
+                cleanup_stale_dayz_client_processes()
+                self._stop_event.wait(2.0)
                 _launch_client_unit()
                 last_launch_ts = time.monotonic()
                 last_play_click = time.monotonic()
@@ -279,15 +378,56 @@ class LiveRuntime:
             ):
                 self.wm.focus_window_id(lw)
                 time.sleep(0.4)
-                w, h = self.wm.window_size(lw)
-                rx, ry = int(w * 0.11), int(h * 0.92)
-                # Click twice: first click focuses unfocused launcher, second hits PLAY.
+                rx, ry = self._find_play_button(lw)
                 self.wm.click_in_window(lw, rx, ry)
                 time.sleep(0.5)
                 self.wm.click_in_window(lw, rx, ry)
                 last_play_click = time.monotonic()
-                self._audit({"ts": round(time.time(), 3), "event": "launcher_play_doubleclick"})
+                self._audit(
+                    {
+                        "ts": round(time.time(), 3),
+                        "event": "launcher_play_doubleclick",
+                        "rx": rx,
+                        "ry": ry,
+                    }
+                )
         return False
+
+    def _find_play_button(self, lw: int) -> tuple[int, int]:
+        w, h = self.wm.window_size(lw)
+        fallback = (int(w * 0.11), int(h * 0.92))
+        shot = self.voice.work_dir / "launcher.png" if self.voice else None
+        if shot is None:
+            return fallback
+        try:
+            from PIL import Image
+
+            r = subprocess.run(
+                ["/usr/bin/import", "-display", self.wm.display, "-window", str(lw), str(shot)],
+                capture_output=True,
+                timeout=15,
+                env=dict(os.environ, DISPLAY=self.wm.display),
+            )
+            if r.returncode != 0 or not shot.exists():
+                return fallback
+            im = Image.open(shot).convert("RGB")
+            w, h = im.size
+            pts: list[tuple[int, int]] = []
+            step = 2
+            for y in range(int(h * 0.65), h, step):
+                for x in range(0, int(w * 0.6), step):
+                    rr, gg, bb = im.getpixel((x, y))
+                    if rr > 170 and gg < 80 and bb < 80 and rr - max(gg, bb) > 100:
+                        pts.append((x, y))
+            if len(pts) < 25:
+                return fallback
+            cx = int(sorted(p[0] for p in pts)[len(pts) // 2])
+            cy = int(sorted(p[1] for p in pts)[len(pts) // 2])
+            if 0 < cx < w and 0 < cy < h:
+                return cx, cy
+        except Exception as exc:
+            log.debug("play button detection fallback: %s", exc)
+        return fallback
 
     def _handle_dead(self, gs: Any) -> None:
         now = time.monotonic()

@@ -59,7 +59,18 @@ class DialogueManager:
                 kind, text, ts = self._q.get(timeout=0.4)
             except queue.Empty:
                 continue
-            if time.monotonic() - ts > 30.0 or self.voice.is_speaking.is_set():
+            if time.monotonic() - ts > 90.0:
+                continue
+            if kind == "heard":
+                speak_wait = 0.0
+                while self.voice.is_speaking.is_set() and speak_wait < 25.0:
+                    time.sleep(0.5)
+                    speak_wait += 0.5
+                    if self.stop_event.is_set():
+                        return
+                if self.voice.is_speaking.is_set() or time.monotonic() - ts > 90.0:
+                    continue
+            elif self.voice.is_speaking.is_set():
                 continue
             wait_cool = self.cooldown_s - (time.monotonic() - self._last_reply_ts)
             if wait_cool > 0:
