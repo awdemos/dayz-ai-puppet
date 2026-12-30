@@ -239,8 +239,6 @@ class AIServerBots
             if (m_Bots.Get(i).GetBotEntity() == pb)
                 return m_Ids.Get(i);
         }
-        if (pb == AIPlayerManager.GetInstance().GetAIPlayer())
-            return "Frost";
         PlayerIdentity id = pb.GetIdentity();
         if (id)
         {
@@ -306,7 +304,10 @@ class AIServerBots
                     PlayerBase hp = PlayerBase.Cast(players.Get(p));
                     if (!hp || !hp.GetIdentity())
                         continue;
-                    if (TagForHumanOrBotEntity(hp) == toId)
+                    bool tagMatch = TagForHumanOrBotEntity(hp) == toId;
+                    if (toId == "Frost" && hp == AIPlayerManager.GetInstance().GetAIPlayer())
+                        tagMatch = true;
+                    if (tagMatch)
                         GetGame().ChatMP(hp, line, "colorFriendly");
                 }
             }
