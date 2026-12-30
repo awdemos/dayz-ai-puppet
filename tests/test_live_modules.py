@@ -162,6 +162,45 @@ def test_live_planner_parses_and_sanitizes():
     assert '"' not in s and s.startswith("Hey survivor")
 
 
+def test_admin_server_endpoints():
+    import urllib.request
+
+    from dayz_ai_puppet.live.admin import AdminServer
+
+    calls = []
+    srv = AdminServer(
+        0,
+        lambda: {"mode": "ok"},
+        lambda t: calls.append(("say", t)),
+        lambda p: calls.append(("prompt", p)),
+        lambda t: calls.append(("test", t)) or True,
+    )
+    port = srv.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=5) as r:
+            assert json.loads(r.read())["mode"] == "ok"
+
+        def post(path, body):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.loads(r.read())
+
+        assert post("/speak", {"text": "hello out loud"})["ok"] is True
+        assert post("/speak", {"prompt": "greet nearby player"})["ok"] is True
+        assert post("/test_player_voice", {"text": "got spare water?"})["ok"] is True
+        assert calls == [
+            ("say", "hello out loud"),
+            ("prompt", "greet nearby player"),
+            ("test", "got spare water?"),
+        ]
+    finally:
+        srv.stop()
+
+
 def test_argv_has_exe_matching():
     assert argv_has_exe(["S:\\steamapps\\common\\DayZ\\DayZ_x64.exe", "-connect=1"], "DayZ_x64.exe")
     assert not argv_has_exe(["bash", "-c", "pkill DayZ_x64.exe"], "DayZ_x64.exe")

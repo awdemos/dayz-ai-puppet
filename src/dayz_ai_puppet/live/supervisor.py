@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from dayz_ai_puppet.live.admin import AdminServer, synth_test_player_wav
 from dayz_ai_puppet.live.bridge import ServerBridge
 from dayz_ai_puppet.live.dialogue import DialogueManager
 from dayz_ai_puppet.live.planner import LivePlanner
@@ -102,6 +103,8 @@ class LiveRuntime:
         self._last_mic_route = 0.0
         self._last_greet_ts = 0.0
         self._last_dead_attempt = 0.0
+        self.admin: AdminServer | None = None
+        self._last_status: dict[str, Any] = {}
 
     def _audit(self, rec: dict[str, Any]) -> None:
         try:
@@ -147,6 +150,7 @@ class LiveRuntime:
                     "errors": self.voice.error_log[-4:],
                 }
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
+            self._last_status = st
             tmp = self.status_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(st, indent=2, ensure_ascii=False))
             tmp.replace(self.status_path)
@@ -206,7 +210,7 @@ class LiveRuntime:
 
         started = time.time()
         last_play_click = 0.0
-        while time.time() - started < 240.0 and self._running and not self._stop_event.is_set():
+        while time.time() - started < 320.0 and self._running and not self._stop_event.is_set():
             time.sleep(4.0)
             gs = self.bridge.get_state()
             if gs.connected and gs.health > 0:
@@ -281,6 +285,26 @@ class LiveRuntime:
                 cooldown_s=self.settings.voice_cooldown_s,
             )
             self.dialogue.start()
+
+        def _test_player(text: str) -> bool:
+            if self.voice is None:
+                return False
+            test_voice = "/var/home/a/.cache/meridian-tts-voices/en_US-joe-medium.onnx"
+            wav_path = synth_test_player_wav(text, test_voice, self.voice.work_dir)
+            return self.voice.inject_wav_file(wav_path)
+
+        self.admin = AdminServer(
+            self.settings.admin_port,
+            lambda: self._last_status,
+            lambda txt: self.dialogue.enqueue_say(txt) if self.dialogue else None,
+            lambda prm: self.dialogue.enqueue_greeting(prm) if self.dialogue else None,
+            _test_player,
+        )
+        try:
+            self.admin.start()
+        except Exception as exc:
+            log.warning("admin server start failed: %s", exc)
+            self.admin = None
 
         started_wall = time.time()
         try:
@@ -397,6 +421,9 @@ class LiveRuntime:
             self.bridge.send("stop")
         except Exception:
             pass
+        if self.admin is not None:
+            self.admin.stop()
+            self.admin = None
         if self.dialogue is not None:
             self.dialogue.stop()
         if self.voice is not None:

@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     voice_whisper_model: str = "tiny"
     voice_cooldown_s: float = 5.0
     live_status_file: str = "data/live_status.json"
+    admin_port: int = 8765
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"
