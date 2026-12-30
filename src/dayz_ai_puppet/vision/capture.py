@@ -70,6 +70,13 @@ def _x11_libs() -> tuple[Any, Any]:
         ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int,
     ]
     x11.XDestroyImage.argtypes = [ctypes.POINTER(XImage)]
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    x11.XFree.argtypes = [ctypes.c_void_p]
+    x11.XQueryTree.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
     x11.XGetGeometry.argtypes = [
         ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
@@ -148,53 +155,90 @@ class DayZVision:
         except Exception:
             return None
 
+    def _child_window_ids(self, x11: Any, dpy: int, win_id: int) -> list[int]:
+        import ctypes
+
+        root_ret = ctypes.c_ulong()
+        parent_ret = ctypes.c_ulong()
+        children_ptr = ctypes.c_void_p()
+        count = ctypes.c_uint()
+        ok = x11.XQueryTree(
+            ctypes.c_void_p(dpy), ctypes.c_ulong(win_id),
+            ctypes.byref(root_ret), ctypes.byref(parent_ret),
+            ctypes.byref(children_ptr), ctypes.byref(count),
+        )
+        if not ok or not children_ptr.value or count.value == 0:
+            if children_ptr.value:
+                x11.XFree(children_ptr)
+            return []
+        try:
+            arr = ctypes.cast(children_ptr, ctypes.POINTER(ctypes.c_ulong))
+            return [int(arr[i]) for i in range(count.value)]
+        finally:
+            x11.XFree(children_ptr)
+
     def _grab_xgetimage(self, win_id: int) -> Image.Image | None:
         import ctypes
 
+        d = None
         try:
             x11, ximg_cls = _x11_libs()
-            d = x11.XOpenDisplay(self.display.encode("utf-8"))
+            d = int(x11.XOpenDisplay(self.display.encode("utf-8")) or 0)
             if not d:
                 return None
-            root_r = ctypes.c_ulong()
-            x = ctypes.c_int()
-            y = ctypes.c_int()
-            w = ctypes.c_uint()
-            h = ctypes.c_uint()
-            bw = ctypes.c_uint()
-            dep = ctypes.c_uint()
-            ok = x11.XGetGeometry(
-                ctypes.c_void_p(d), ctypes.c_ulong(win_id),
-                ctypes.byref(root_r), ctypes.byref(x), ctypes.byref(y),
-                ctypes.byref(w), ctypes.byref(h), ctypes.byref(bw), ctypes.byref(dep),
-            )
-            if not ok or w.value == 0 or h.value == 0:
-                return None
-            img_ptr = x11.XGetImage(
-                ctypes.c_void_p(d), ctypes.c_ulong(win_id), 0, 0,
-                w.value, h.value, 0xFFFFFFFF, 2,
-            )
-            if not img_ptr:
-                return None
-            try:
-                ptr = img_ptr.contents
-                raw = ctypes.string_at(ptr.data, ptr.bytes_per_line * ptr.height)
-                if ptr.bits_per_pixel == 32 and ptr.red_mask == 0xFF0000:
-                    im = Image.frombytes(
-                        "RGBA", (ptr.width, ptr.height), raw,
-                        "raw", "BGRA", ptr.bytes_per_line, 1,
-                    ).convert("RGB")
-                else:
-                    im = Image.frombytes(
+
+            def grab_one(target: int) -> Image.Image | None:
+                root_r = ctypes.c_ulong()
+                x = ctypes.c_int()
+                y = ctypes.c_int()
+                w = ctypes.c_uint()
+                h = ctypes.c_uint()
+                bw = ctypes.c_uint()
+                dep = ctypes.c_uint()
+                ok = x11.XGetGeometry(
+                    ctypes.c_void_p(d), ctypes.c_ulong(target),
+                    ctypes.byref(root_r), ctypes.byref(x), ctypes.byref(y),
+                    ctypes.byref(w), ctypes.byref(h), ctypes.byref(bw), ctypes.byref(dep),
+                )
+                if not ok or w.value == 0 or h.value == 0:
+                    return None
+                img_ptr = x11.XGetImage(
+                    ctypes.c_void_p(d), ctypes.c_ulong(target), 0, 0,
+                    w.value, h.value, 0xFFFFFFFF, 2,
+                )
+                if not img_ptr:
+                    return None
+                try:
+                    ptr = img_ptr.contents
+                    raw = ctypes.string_at(ptr.data, ptr.bytes_per_line * ptr.height)
+                    if ptr.bits_per_pixel == 32 and ptr.red_mask == 0xFF0000:
+                        return Image.frombytes(
+                            "RGBA", (ptr.width, ptr.height), raw,
+                            "raw", "BGRA", ptr.bytes_per_line, 1,
+                        ).convert("RGB")
+                    return Image.frombytes(
                         "RGB", (ptr.width, ptr.height), raw,
                         "raw", "BGRX", ptr.bytes_per_line, 1,
                     )
-                return im
-            finally:
-                x11.XDestroyImage(img_ptr)
+                finally:
+                    x11.XDestroyImage(img_ptr)
+
+            candidates = list(reversed(self._child_window_ids(x11, d, win_id)))
+            candidates.append(win_id)
+            for target in candidates:
+                im = grab_one(target)
+                if im is not None and not self.image_is_black(im):
+                    return im
+            return None
         except Exception as exc:
             log.debug("XGetImage capture failed: %s", exc)
             return None
+        finally:
+            if d:
+                try:
+                    x11.XCloseDisplay(ctypes.c_void_p(d))
+                except Exception:
+                    pass
 
     @staticmethod
     def image_is_black(img: Any) -> bool:
