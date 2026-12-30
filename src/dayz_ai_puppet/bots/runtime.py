@@ -455,7 +455,7 @@ class BotSupervisor:
         if len(self._sim_window) >= 3:
             t0, m0, s0 = self._sim_window[0]
             dt_wall = now - t0
-            if dt_wall > 2.0:
+            if dt_wall >= 10.0:
                 self._sim_ticks_per_s = (mt - m0) / dt_wall
                 ds_ms = st - s0
                 self._sim_rate = max(0.0, ds_ms / (dt_wall * 1000.0))
@@ -465,11 +465,13 @@ class BotSupervisor:
         out: dict[str, Any] = {}
         for url, s in self.planner.endpoint_stats.items():
             calls = max(1, int(s.get("calls", 0)))
+            ok_n = max(1, int(s.get("ok", 0)))
             out[url] = {
                 "calls": int(s.get("calls", 0)),
                 "ok": int(s.get("ok", 0)),
                 "fail": int(s.get("fail", 0)),
                 "avg_ms": round(float(s.get("total_ms", 0.0)) / calls, 1),
+                "avg_ok_ms": round(float(s.get("ok_ms", 0.0)) / ok_n, 1) if s.get("ok", 0) else 0.0,
             }
         return out
 

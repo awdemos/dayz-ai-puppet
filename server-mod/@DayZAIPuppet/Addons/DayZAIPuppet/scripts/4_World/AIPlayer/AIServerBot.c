@@ -397,10 +397,34 @@ class AIServerBot : AIPlayerManager
                 }
                 else
                 {
-                    m_MoveRemaining = 0.0;
-                    m_StrafeRemaining = 0.0;
-                    m_LastResult = "move blocked by water/steep terrain ahead";
-                    Print("[DayZAIPuppet] Bot blocked water/steep step at " + pos);
+                    bool microPlaced = false;
+                    for (int mk = 0; mk < 8; mk++)
+                    {
+                        float mb = mk * 45.0;
+                        float mxStep = pos[0] + SinDeg(mb) * 1.2;
+                        float mzStep = pos[2] + CosDeg(mb) * 1.2;
+                        float mOutY = pos[1];
+                        if (SafeGroundStep(m_AIPlayer, mxStep, mzStep, pos[1], mOutY))
+                        {
+                            m_AIPlayer.SetPosition(Vector(mxStep, mOutY, mzStep));
+                            microPlaced = true;
+                            placed = true;
+                            m_MoveRemaining = m_MoveRemaining * 0.5;
+                            if (m_MoveRemaining < 0.5)
+                                m_MoveRemaining = 0.5;
+                            break;
+                        }
+                    }
+                    if (microPlaced)
+                    {
+                        m_LastResult = "micro sidestep around obstacle";
+                    }
+                    else
+                    {
+                        m_MoveRemaining = 0.0;
+                        m_StrafeRemaining = 0.0;
+                        m_LastResult = "move blocked by water/steep terrain ahead";
+                    }
                 }
             }
 
