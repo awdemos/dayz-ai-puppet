@@ -367,3 +367,42 @@ class TestMacStudioPlanner:
         loop.input_ctrl = MagicMock()
         loop._execute_action(Action(type=ActionType.INVENTORY, params={}))
         loop.input_ctrl.toggle_inventory.assert_not_called()
+
+
+class TestTisyNavigation:
+    def test_tisy_landmark_coordinates_and_bearing(self):
+        from dayz_ai_puppet.navigation.gps import GPSNavigator
+
+        nav = GPSNavigator()
+        lm = nav.find_landmark("tisy military base")
+        assert lm is not None
+        assert (lm.x, lm.z) == (1570, 14069)
+        b, dist = nav.direction_to((13318, 5, 7001), "Tisy Military Base")
+        assert 280 < b < 320  # northwest bearing
+        assert 13000 < dist < 14500
+
+    def test_nav_bridge_command_steers_to_target_and_avoids_water(self, tmp_path):
+        from dayz_ai_puppet.loop import DayZAILoop
+
+        settings = Settings(
+            server_command_file=str(tmp_path / "cmd.json"),
+            nav_target_name="Tisy Military Base",
+            kimi_api_key="x",
+        )
+        with patch("dayz_ai_puppet.loop.DayZAgent"):
+            loop = DayZAILoop(settings)
+        assert loop.nav_target is not None
+        # Facing east (bearing 90) while target is NW (~302) -> large positive heading error
+        st = GameState(
+            position=(13318.0, 5.0, 7001.0), direction=(1.0, 0.0, 0.0), terrain_ahead_20=50.0
+        )
+        err = loop._heading_error_to_target(st)
+        assert abs(err) > 50
+        dist, yaw = loop._nav_bridge_command(st)
+        assert abs(yaw) > 0 and dist > 0
+
+        st_water = GameState(
+            position=(13318.0, 3.0, 7001.0), direction=(1.0, 0.0, 0.0), terrain_ahead_20=0.2
+        )
+        d_w, y_w = loop._nav_bridge_command(st_water)
+        assert d_w <= 6.0 and abs(y_w) >= 60.0

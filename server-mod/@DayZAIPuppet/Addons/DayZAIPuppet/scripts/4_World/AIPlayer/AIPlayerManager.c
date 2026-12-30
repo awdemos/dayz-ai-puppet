@@ -12,6 +12,7 @@ class AIPlayerManager
     protected int m_LastCommandSeq = 0;
     protected float m_MoveRemaining = 0.0;
     protected float m_StrafeRemaining = 0.0;
+    protected int m_StuckTicks = 0;
     protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
@@ -195,6 +196,19 @@ class AIPlayerManager
         return Vector(nx, 0.0, nz);
     }
 
+    bool SafeGroundStep(float tx, float tz, float curY, out float outY)
+    {
+        float sy = GetGame().SurfaceY(tx, tz);
+        if (sy < 1.2)
+            return false;
+        if (curY - sy > 3.5)
+            return false;
+        if (sy - curY > 4.5)
+            return false;
+        outY = sy + 0.05;
+        return true;
+    }
+
     void TickControl()
     {
         if (!m_AIPlayer)
@@ -227,18 +241,16 @@ class AIPlayerManager
             }
         }
 
-        float vx = 0.0;
-        float vz = 0.0;
         vector curDir = m_AIPlayer.GetDirection();
         vector fwd = RotateForwardYaw(curDir, 0.0);
         vector rightVec = Vector(fwd[2], 0.0, -fwd[0]);
-        vx = fwd[0] * m_MoveRemaining + rightVec[0] * m_StrafeRemaining;
-        vz = fwd[2] * m_MoveRemaining + rightVec[2] * m_StrafeRemaining;
+        float vx = fwd[0] * m_MoveRemaining + rightVec[0] * m_StrafeRemaining;
+        float vz = fwd[2] * m_MoveRemaining + rightVec[2] * m_StrafeRemaining;
 
         float stepLen = Math.Sqrt(vx * vx + vz * vz);
         if (stepLen > 0.001)
         {
-            float maxStep = 1.0;
+            float maxStep = 1.5;
             float factor = 1.0;
             if (stepLen > maxStep)
                 factor = maxStep / stepLen;
@@ -249,13 +261,66 @@ class AIPlayerManager
             float nx = pos[0] + dx;
             float nz = pos[2] + dz;
             float ny = pos[1];
-            float sy = GetGame().SurfaceY(nx, nz);
-            if (sy > 0.0)
-                ny = sy + 0.05;
 
-            m_AIPlayer.SetPosition(Vector(nx, ny, nz));
-            m_MoveRemaining = m_MoveRemaining * (1.0 - factor);
-            m_StrafeRemaining = m_StrafeRemaining * (1.0 - factor);
+            float outY1 = pos[1];
+            bool placed = false;
+            if (SafeGroundStep(nx, nz, pos[1], outY1))
+            {
+                ny = outY1;
+                m_AIPlayer.SetPosition(Vector(nx, ny, nz));
+                placed = true;
+                m_MoveRemaining = m_MoveRemaining * (1.0 - factor);
+                m_StrafeRemaining = m_StrafeRemaining * (1.0 - factor);
+            }
+            else
+            {
+                float axX = pos[0] + dx;
+                float axZ = pos[2] + dz;
+                float outYA = pos[1];
+                float outYB = pos[1];
+                if (SafeGroundStep(axX, pos[2], pos[1], outYA))
+                {
+                    m_AIPlayer.SetPosition(Vector(axX, outYA, pos[2]));
+                    placed = true;
+                    m_MoveRemaining = m_MoveRemaining * (1.0 - factor);
+                }
+                else if (SafeGroundStep(pos[0], axZ, pos[1], outYB))
+                {
+                    m_AIPlayer.SetPosition(Vector(pos[0], outYB, axZ));
+                    placed = true;
+                    m_StrafeRemaining = m_StrafeRemaining * (1.0 - factor);
+                }
+                else
+                {
+                    m_MoveRemaining = 0.0;
+                    m_StrafeRemaining = 0.0;
+                    Print("[DayZAIPuppet] Bridge blocked water/steep step at " + pos);
+                }
+            }
+
+            vector after = m_AIPlayer.GetPosition();
+            float movedX = after[0] - pos[0];
+            float movedZ = after[2] - pos[2];
+            float actualMoved = Math.Sqrt(movedX * movedX + movedZ * movedZ);
+            if (placed && actualMoved < 0.05)
+                m_StuckTicks++;
+            else
+                m_StuckTicks = 0;
+
+            if (m_StuckTicks >= 4)
+            {
+                m_StuckTicks = 0;
+                float sideOutY = pos[1];
+                float sgx = pos[0] + rightVec[0] * 2.0;
+                float sgz = pos[2] + rightVec[2] * 2.0;
+                if (SafeGroundStep(sgx, sgz, pos[1], sideOutY))
+                {
+                    m_AIPlayer.SetPosition(Vector(sgx, sideOutY, sgz));
+                    Print("[DayZAIPuppet] Bridge sidestepped obstacle to right");
+                }
+                m_MoveRemaining = 0.0;
+                m_StrafeRemaining = 0.0;
+            }
         }
     }
 

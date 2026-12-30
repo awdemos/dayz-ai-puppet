@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from dayz_ai_puppet.agent.kimi import DayZAgent
 from dayz_ai_puppet.config import Settings
 from dayz_ai_puppet.input.controller import DayZInput
 from dayz_ai_puppet.memory.experience import ExperienceMemory
-from dayz_ai_puppet.navigation.gps import GPSNavigator
+from dayz_ai_puppet.navigation.gps import GPSNavigator, Landmark
 from dayz_ai_puppet.reflexes.combat import CombatReflexes
 from dayz_ai_puppet.server.state_client import ServerStateClient
 from dayz_ai_puppet.vision.capture import DayZVision
@@ -50,6 +51,21 @@ class DayZAILoop:
         self._dead = False
         self._cmd_seq = 0
         self._tick_count = 0
+        self.nav_target: Landmark | None = None
+        if settings.nav_target_x != 0.0 or settings.nav_target_z != 0.0:
+            self.nav_target = Landmark(
+                settings.nav_target_name or "Custom Target",
+                settings.nav_target_x,
+                settings.nav_target_z,
+                "custom",
+            )
+        elif settings.nav_target_name:
+            found = self.navigator.find_landmark(settings.nav_target_name)
+            if found:
+                self.nav_target = found
+                log.info("Navigating to %s at (%.0f, %.0f)", found.name, found.x, found.z)
+            else:
+                log.warning("Unknown nav_target_name %r", settings.nav_target_name)
 
     def run(self) -> None:
         self._running = True
@@ -91,6 +107,17 @@ class DayZAILoop:
                 return
 
         state_dict = game_state_obj.to_dict()
+        if self.nav_target is not None:
+            state_dict["nav_target_name"] = self.nav_target.name
+            state_dict["nav_distance_m"] = round(
+                self.navigator.distance(
+                    game_state_obj.position, (self.nav_target.x, 0, self.nav_target.z)
+                ),
+                1,
+            )
+            state_dict["heading_error_deg"] = round(
+                self._heading_error_to_target(game_state_obj), 1
+            )
 
         if self.reflexes:
             reflex_action = self.reflexes.check(state_dict)
@@ -111,8 +138,22 @@ class DayZAILoop:
             game_state_obj.health,
         )
 
-        for action in actions:
-            self._execute_action(action)
+        if self.settings.server_command_file and self.nav_target is not None:
+            dist, yaw = self._nav_bridge_command(game_state_obj)
+            self._send_server_command("move", dist, 0.0, yaw)
+            log.info(
+                "NAV to %s: dist_to_target=%.0fm heading_err=%.1f cmd=(dist=%.1f, yaw=%.1f)",
+                self.nav_target.name,
+                self.navigator.distance(
+                    game_state_obj.position, (self.nav_target.x, 0, self.nav_target.z)
+                ),
+                self._heading_error_to_target(game_state_obj),
+                dist,
+                yaw,
+            )
+        else:
+            for action in actions:
+                self._execute_action(action)
 
         if game_state_obj.health <= 0:
             # Record death only on the transition into death, not every tick
@@ -136,6 +177,25 @@ class DayZAILoop:
             driver.close()
         self.server.close()
         log.info("DayZ AI Puppet stopped")
+
+    def _heading_error_to_target(self, game_state_obj: Any) -> float:
+        if self.nav_target is None:
+            return 0.0
+        pos = game_state_obj.position
+        d = game_state_obj.direction
+        cur_bearing = (math.degrees(math.atan2(d[0], d[2])) % 360.0)
+        tgt_bearing = self.navigator.bearing(pos, (self.nav_target.x, 0.0, self.nav_target.z))
+        return (tgt_bearing - cur_bearing + 180.0) % 360.0 - 180.0
+
+    def _nav_bridge_command(self, game_state_obj: Any) -> tuple[float, float]:
+        err = self._heading_error_to_target(game_state_obj)
+        if game_state_obj.position[1] < 2.0 or game_state_obj.terrain_ahead_20 < 1.2:
+            yaw = max(60.0, min(120.0, err if abs(err) > 20.0 else 90.0))
+            return 6.0, yaw
+        if abs(err) > 15.0:
+            yaw = max(-100.0, min(100.0, err * 0.8))
+            return 15.0, yaw
+        return 40.0, err
 
     def _send_server_command(
         self, action_name: str, distance: float = 0.0, right: float = 0.0, yaw_delta: float = 0.0

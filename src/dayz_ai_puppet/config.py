@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     planner_model: str = "ThinkingCap-Qwen4-35B-A3B-Q4_K_M"
     planner_max_tokens: int = 256
     vision_every_n_ticks: int = 0
+    nav_target_name: str = ""
+    nav_target_x: float = 0.0
+    nav_target_z: float = 0.0
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"
