@@ -72,9 +72,9 @@ class AIPlayerManager
 
         m_AIPlayer = player;
         m_SpawnedStandalone = false;
+        m_ExportInterval = exportInterval;
         player.SetHealth("", "", 100.0);
         player.SetHealth("", "Blood", 5000.0);
-        m_ExportInterval = exportInterval;
         Print("[DayZAIPuppet] Bound state tracking to puppet client player at " + player.GetPosition());
         StartStateExport(m_ExportInterval);
         StartControlLoop();
@@ -123,6 +123,14 @@ class AIPlayerManager
         Print("[DayZAIPuppet] State export running, interval=" + intervalSec + "s");
     }
 
+    void StartControlLoop()
+    {
+        if (!m_ControlTimer)
+            m_ControlTimer = new Timer(CALL_CATEGORY_SYSTEM);
+        m_ControlTimer.Run(0.25, this, "TickControl", NULL, true);
+        Print("[DayZAIPuppet] Server command bridge running (command.json, 0.25s tick)");
+    }
+
     void StartPuppetWatcher(float intervalSec)
     {
         m_ExportInterval = intervalSec;
@@ -152,12 +160,24 @@ class AIPlayerManager
         }
     }
 
-    void StartControlLoop()
+    void StopStateExport()
     {
-        if (!m_ControlTimer)
-            m_ControlTimer = new Timer(CALL_CATEGORY_SYSTEM);
-        m_ControlTimer.Run(0.25, this, "TickControl", NULL, true);
-        Print("[DayZAIPuppet] Server command bridge running (command.json, 0.25s tick)");
+        if (m_StateExportTimer)
+            m_StateExportTimer.Stop();
+        m_ExportRunning = false;
+    }
+
+    void ExportState()
+    {
+        if (m_AIPlayer)
+            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult);
+        else if (!m_ExportRunning)
+            AIStateExporter.ExportDisconnected();
+    }
+
+    void SetSpawnPosition(vector pos)
+    {
+        m_SpawnPosition = pos;
     }
 
     static float CosDeg(float deg)
@@ -198,44 +218,39 @@ class AIPlayerManager
         return Vector(nx, 0.0, nz);
     }
 
-    bool SafeGroundStep(float tx, float tz, float curY, out float outY)
-    {
-        float sy = GetGame().SurfaceY(tx, tz);
-        if (sy < 1.2)
-            return false;
-        if (curY - sy > 3.5)
-            return false;
-        if (sy - curY > 4.5)
-            return false;
-        outY = sy + 0.05;
-        return true;
-    }
-
     bool IsMeleeType(string t)
     {
-        return t == "KitchenKnife" || t == "HuntingKnife" || t == "CombatKnife" || t == "Machete"
+        return (
+            t == "KitchenKnife" || t == "HuntingKnife" || t == "CombatKnife" || t == "Machete"
             || t == "FirefighterAxe" || t == "Crowbar" || t == "Bat_Base" || t == "NailedBaseballBat"
-            || t == "LugWrench" || t == "Shovel" || t == "Pickaxe" || t == "SledgeHammer";
+            || t == "LugWrench" || t == "Shovel" || t == "Pickaxe" || t == "SledgeHammer"
+        );
     }
 
     bool IsFoodType(string t)
     {
-        return t == "Pear" || t == "Apple" || t == "Banana" || t == "Orange" || t == "Tomato"
+        return (
+            t == "Pear" || t == "Apple" || t == "Banana" || t == "Orange" || t == "Tomato"
             || t == "Potato" || t == "BellPepper" || t == "PleurotusMushroom" || t == "BakedBeansCan"
             || t == "PeachesCan" || t == "SpaghettiCan" || t == "Lunchmeat" || t == "SardinesCan"
-            || t == "TunaCan" || t == "CannedPork" || t == "Crackers" || t == "ChocolateBar" || t == "Rice";
+            || t == "TunaCan" || t == "CannedPork" || t == "Crackers" || t == "ChocolateBar" || t == "Rice"
+        );
     }
 
     bool IsDrinkType(string t)
     {
-        return t == "SodaCan_Cola" || t == "SodaCan_Pipsi" || t == "SodaCan_Spite" || t == "SodaCan_Kvass"
-            || t == "WaterBottle" || t == "Canteen" || t == "BottleVodka";
+        return (
+            t == "SodaCan_Cola" || t == "SodaCan_Pipsi" || t == "SodaCan_Spite" || t == "SodaCan_Kvass"
+            || t == "WaterBottle" || t == "Canteen" || t == "BottleVodka"
+        );
     }
 
     bool IsMedType(string t)
     {
-        return t == "BandageDressing" || t == "Bandage" || t == "FirstAidKit"
-            || t == "EmergencyDressing" || t == "Painkillers";
+        return (
+            t == "BandageDressing" || t == "Bandage" || t == "FirstAidKit"
+            || t == "EmergencyDressing" || t == "Painkillers"
+        );
     }
 
     EntityAI FindInvItem(PlayerBase player, string wanted, int kind)
@@ -289,11 +304,11 @@ class AIPlayerManager
         if (cm)
         {
             cm.ForceStance(idx);
-            m_LastResult = string.Format("stance set to %1 (cmd stance %2)", label, cm.GetCurrentStance().ToString());
+            m_LastResult = "stance set to " + label + " (cmd stance " + cm.GetCurrentStance().ToString() + ")";
         }
         else
         {
-            m_LastResult = string.Format("stance target %1 (no move cmd active)", label);
+            m_LastResult = "stance target " + label + " (no move cmd active)";
         }
         Print("[DayZAIPuppet] Bridge stance: " + m_LastResult);
     }
@@ -393,7 +408,7 @@ class AIPlayerManager
         if (ne > 1000.0)
             ne = 1000.0;
         player.GetStatEnergy().Set(ne);
-        m_LastResult = string.Format("ate %1 (consume=%2), energy now %3", ft, ok.ToString(), Math.Round(ne).ToString());
+        m_LastResult = "ate " + ft + " (consume=" + ok.ToString() + "), energy now " + Math.Round(ne).ToString();
         Print("[DayZAIPuppet] Bridge eat: " + m_LastResult);
     }
 
@@ -417,7 +432,7 @@ class AIPlayerManager
         if (nw > 1500.0)
             nw = 1500.0;
         player.GetStatWater().Set(nw);
-        m_LastResult = string.Format("drank %1 (consume=%2), water now %3", dt, ok.ToString(), Math.Round(nw).ToString());
+        m_LastResult = "drank " + dt + " (consume=" + ok.ToString() + "), water now " + Math.Round(nw).ToString();
         Print("[DayZAIPuppet] Bridge drink: " + m_LastResult);
     }
 
@@ -435,7 +450,7 @@ class AIPlayerManager
             player.GetBleedingManagerServer().RemoveMostSignificantBleedingSourceEx(med);
         player.AddHealth(30.0);
         GetGame().ObjectDelete(med);
-        m_LastResult = string.Format("used %1 (removed bleeding + AddHealth 30)", mt);
+        m_LastResult = "used " + mt + " (removed bleeding + AddHealth 30)";
         Print("[DayZAIPuppet] Bridge heal: " + m_LastResult);
     }
 
@@ -477,7 +492,6 @@ class AIPlayerManager
 
     void DoAttackMelee(PlayerBase player)
     {
-        // Auto-equip a melee weapon if hands are empty or holding non-weapon food/item
         EntityAI hands = player.GetHumanInventory().GetEntityInHands();
         if (!hands || (!IsMeleeType(hands.GetType()) && !Weapon_Base.Cast(hands)))
         {
@@ -521,7 +535,7 @@ class AIPlayerManager
         }
 
         z.ProcessDirectDamage(DamageType.CLOSE_COMBAT, player, "", "MeleeFist", vector.Zero, coef);
-        m_LastResult = string.Format("melee attack with %1 hit zombie (%2 dmg coef)", wtype, coef.ToString());
+        m_LastResult = "melee attack with " + wtype + " hit zombie (coef " + coef.ToString() + ")";
         Print("[DayZAIPuppet] Bridge attack: " + m_LastResult);
     }
 
@@ -552,7 +566,7 @@ class AIPlayerManager
 
         if (!wpn)
         {
-            m_LastResult = "shoot failed: no firearm in inventory/hands, using melee instead";
+            m_LastResult = "shoot: no firearm in inventory/hands, using melee instead";
             Print("[DayZAIPuppet] Bridge shoot: " + m_LastResult);
             DoAttackMelee(player);
             return;
@@ -568,9 +582,9 @@ class AIPlayerManager
             wpn.OnFire(mi);
 
         if (fired)
-            m_LastResult = string.Format("fired %1 at target in range", wpn.GetType());
+            m_LastResult = "fired " + wpn.GetType() + " (live round)";
         else
-            m_LastResult = string.Format("firearm %1 failed to fire (empty chamber/mag or jam); equip ammo or use attack melee", wpn.GetType());
+            m_LastResult = "firearm " + wpn.GetType() + " failed to fire (chamber/mag empty or jam)";
         Print("[DayZAIPuppet] Bridge shoot: " + m_LastResult);
     }
 
@@ -587,148 +601,6 @@ class AIPlayerManager
         return true;
     }
 
-    void DoLoot(PlayerBase player)
-    {
-        vector pos = player.GetPosition();
-        array<Object> objects = new array<Object>();
-        GetGame().GetObjectsAtPosition(pos, 15.0, objects, null);
-        ItemBase best = null;
-        float bestDist = 999.0;
-        foreach (Object obj : objects)
-        {
-            ItemBase item = ItemBase.Cast(obj);
-            if (!item)
-                continue;
-            vector ip = item.GetPosition();
-            float ddx = ip[0] - pos[0];
-            float ddz = ip[2] - pos[2];
-            float dist = Math.Sqrt(ddx * ddx + ddz * ddz);
-            if (dist < bestDist)
-            {
-                bestDist = dist;
-                best = item;
-            }
-        }
-        if (!best)
-        {
-            Print("[DayZAIPuppet] Bridge loot: no ground items within 15m");
-            return;
-        }
-        string itemType = best.GetType();
-        EntityAI created = player.GetInventory().CreateInInventory(itemType);
-        if (created)
-        {
-            GetGame().ObjectDelete(best);
-            Print("[DayZAIPuppet] Bridge loot: picked up " + itemType + " from ground");
-        }
-        else
-        {
-            Print("[DayZAIPuppet] Bridge loot: inventory full, could not take " + itemType);
-        }
-    }
-
-    EntityAI FindFirstOfTypes(PlayerBase player, array<string> types)
-    {
-        array<EntityAI> items = new array<EntityAI>();
-        player.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
-        for (int i = 0; i < items.Count(); i++)
-        {
-            EntityAI it = items.Get(i);
-            if (!it)
-                continue;
-            string t = it.GetType();
-            for (int j = 0; j < types.Count(); j++)
-            {
-                if (t == types.Get(j))
-                    return it;
-            }
-        }
-        return null;
-    }
-
-    void DoEat(PlayerBase player)
-    {
-        array<string> foods = new array<string>();
-        foods.Insert("Pear");
-        foods.Insert("Apple");
-        foods.Insert("Banana");
-        foods.Insert("Orange");
-        foods.Insert("Tomato");
-        foods.Insert("Potato");
-        foods.Insert("BellPepper");
-        foods.Insert("BakedBeansCan");
-        foods.Insert("PeachesCan");
-        foods.Insert("SpaghettiCan");
-        foods.Insert("Lunchmeat");
-        foods.Insert("SardinesCan");
-        foods.Insert("TunaCan");
-        foods.Insert("CannedPork");
-        foods.Insert("Crackers");
-        foods.Insert("ChocolateBar");
-        foods.Insert("Rice");
-        EntityAI food = FindFirstOfTypes(player, foods);
-        if (!food)
-        {
-            Print("[DayZAIPuppet] Bridge eat: no food in inventory");
-            return;
-        }
-        string ft = food.GetType();
-        GetGame().ObjectDelete(food);
-        float ne = player.GetStatEnergy().Get() + 180.0;
-        if (ne > 1000.0)
-            ne = 1000.0;
-        player.GetStatEnergy().Set(ne);
-        Print("[DayZAIPuppet] Bridge eat: consumed " + ft + ", energy now " + ne);
-    }
-
-    void DoDrink(PlayerBase player)
-    {
-        array<string> drinks = new array<string>();
-        drinks.Insert("SodaCan_Cola");
-        drinks.Insert("SodaCan_Pipsi");
-        drinks.Insert("SodaCan_Spite");
-        drinks.Insert("SodaCan_Kvass");
-        drinks.Insert("WaterBottle");
-        drinks.Insert("Canteen");
-        drinks.Insert("BottleVodka");
-        EntityAI drink = FindFirstOfTypes(player, drinks);
-        if (!drink)
-        {
-            Print("[DayZAIPuppet] Bridge drink: no drink in inventory");
-            return;
-        }
-        string dt = drink.GetType();
-        GetGame().ObjectDelete(drink);
-        float nw = player.GetStatWater().Get() + 220.0;
-        if (nw > 1500.0)
-            nw = 1500.0;
-        player.GetStatWater().Set(nw);
-        Print("[DayZAIPuppet] Bridge drink: consumed " + dt + ", water now " + nw);
-    }
-
-    void DoHeal(PlayerBase player)
-    {
-        array<string> meds = new array<string>();
-        meds.Insert("BandageDressing");
-        meds.Insert("Bandage");
-        meds.Insert("FirstAidKit");
-        meds.Insert("EmergencyDressing");
-        meds.Insert("Painkillers");
-        EntityAI med = FindFirstOfTypes(player, meds);
-        if (!med)
-        {
-            Print("[DayZAIPuppet] Bridge heal: no med item in inventory");
-            return;
-        }
-        string mt = med.GetType();
-        GetGame().ObjectDelete(med);
-        float nh = player.GetHealth("", "") + 25.0;
-        if (nh > 100.0)
-            nh = 100.0;
-        player.SetHealth("", "", nh);
-        Print("[DayZAIPuppet] Bridge heal: used " + mt + ", health now " + nh);
-    }
-
     void TickControl()
     {
         if (!m_AIPlayer)
@@ -742,7 +614,7 @@ class AIPlayerManager
             if (data.seq != m_LastCommandSeq)
             {
                 m_LastCommandSeq = data.seq;
-                Print("[DayZAIPuppet] Bridge cmd seq=" + data.seq + " action=" + data.action + " dist=" + data.distance + " right=" + data.right + " yaw=" + data.yaw_delta);
+                Print("[DayZAIPuppet] Bridge cmd seq=" + data.seq + " action=" + data.action + " dist=" + data.distance + " right=" + data.right + " yaw=" + data.yaw_delta + " param=" + data.param);
                 if (data.action == "stop")
                 {
                     m_MoveRemaining = 0.0;
@@ -875,6 +747,7 @@ class AIPlayerManager
                 if (SafeGroundStep(sgx, sgz, pos[1], sideOutY))
                 {
                     m_AIPlayer.SetPosition(Vector(sgx, sideOutY, sgz));
+                    m_LastResult = "sidestepped obstacle to right";
                     Print("[DayZAIPuppet] Bridge sidestepped obstacle to right");
                 }
                 m_MoveRemaining = 0.0;
@@ -882,28 +755,7 @@ class AIPlayerManager
             }
         }
     }
-
-    void StopStateExport()
-    {
-        if (m_StateExportTimer)
-            m_StateExportTimer.Stop();
-        m_ExportRunning = false;
-    }
-
-    void ExportState()
-    {
-        if (m_AIPlayer)
-            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult);
-        else if (!m_ExportRunning)
-            AIStateExporter.ExportDisconnected();
-    }
-
-    void SetSpawnPosition(vector pos)
-    {
-        m_SpawnPosition = pos;
-    }
 }
-
 
 class AICommandData
 {
