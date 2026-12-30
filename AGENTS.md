@@ -21,7 +21,7 @@ src/dayz_ai_puppet/
     kimi.py            Kimi 2.6 Vision API client (OpenAI SDK)
     prompts.py         System prompt construction + state formatting
   input/
-    controller.py      Keyboard/mouse injection via pydirectinput
+    controller.py      Keyboard/mouse injection via pydirectinput, uinput, or X11
   memory/
     experience.py      JSON persistence for deaths/successes
     vector_store.py    Proximity + feature similarity search
@@ -32,7 +32,7 @@ src/dayz_ai_puppet/
   server/
     state_client.py    HTTP/file polling for DayZ server state
   vision/
-    capture.py         mss screenshot + resize/base64 JPEG
+    capture.py         XGetImage window capture (mss fallback) + resize/base64 JPEG
 server-mod/@DayZAIPuppet/   DayZ Enforce Script mod (not tested in CI)
 ```
 
@@ -58,7 +58,7 @@ ruff format src tests
 ## Key conventions
 
 - `pydantic-settings` loads config from `.env`; copy `.env.example` to `.env` and set `KIMI_API_KEY`.
-- Input backend `auto` uses pydirectinput when importable (Windows) and X11 XTEST via ctypes `libX11`/`libXtst` on Linux/XWayland (`INPUT_BACKEND=x11` to force). Window focus/capture targets `WINDOW_NAME` via xdotool when available.
+- Input backend `auto` uses pydirectinput when importable (Windows), `/dev/uinput` on Linux when writable, and X11 XTEST otherwise (`INPUT_BACKEND=uinput` or `x11` to force). Prefer `uinput` on Wayland/Proton because XTEST key events are not delivered there; uinput keys, buttons, and relative mouse motion reach the game directly. Window focus/capture targets `WINDOW_NAME` via xdotool (excluding launcher windows), and capture uses `XGetImage` on the window because root `mss` grabs can be black on XWayland.
 - Screenshots are resized to `CAPTURE_WIDTH x CAPTURE_HEIGHT` and JPEG-encoded before being sent to the Vision API.
 - The server mod writes `state.json` continuously; the controller reads it via `SERVER_STATE_FILE` or `SERVER_STATE_URL`.
 - Reflexes run before the LLM call: prone when shot, melee infected within `REFLEX_MELEE_RANGE`, heal below `REFLEX_LOW_HEALTH_THRESHOLD`.
