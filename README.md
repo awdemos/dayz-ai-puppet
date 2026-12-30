@@ -485,8 +485,10 @@ Server-side bots now form persistent, behavior-changing relationships instead of
     for human requests). Accepted proposals form the pact on the receiver immediately and send a
     structured `ack_type` back so the proposer forms the matching pact symmetrically. Terminal
     acknowledgements are tagged `kind: "ack_note"` and not re-answered, so handshakes always terminate.
-  - Trades select a spare food/drink/medical item from the bot's inventory and **actually drop that item
-    on the ground** once (tracked in `executed_trades`), so partners can loot it.
+  - Starter cargo (bandages, pears, apples, soda, knife) is created via `CreateObject` and transferred
+    with `TakeEntityToTargetInventory`/`ServerTakeEntityToHands` because direct `CreateInInventory`
+    drops items on fresh server-spawned `PlayerBase` entities. Trades select a spare food/drink/medical
+    item and **actually drop it on the ground** once (tracked in `executed_trades`).
   - The LLM only writes the natural spoken line matching the already-decided outcome and receives trust
     score, active pact, and the last 6 turns of conversation history as context.
 - Pacts bind movement policy: bots with an active `alliance` pact follow and regroup near their partner
@@ -497,8 +499,8 @@ Server-side bots now form persistent, behavior-changing relationships instead of
   - In-game text chat: `MissionServer.OnEvent` hooks `ChatMessageEventTypeID` into `$profile:DayZAIPuppet/human_inbox.json`
     and `BotSupervisor` ingests new lines into `SocialFeed` with speaker position.
   - Bot-to-human game chat: bots' replies are written to `bots/chat_out.json` (per-bot sequence acked via
-    `chatSeqs` in `bots_state.json`) and the server delivers them via native `GetGame().ChatMP` as
-    `"<BotName>: <line>"` in green friendly chat, either to the addressed human tag anywhere on the map
+    `chatSeqs` in `bots_state.json`) and the server delivers them via `PlayerBase.MessageStatus` (status HUD banner) as
+    `"<BotName>: <line>"`, either to the addressed human tag anywhere on the map
     or broadcast to human players within 100m (rate-limited to 1 broadcast per 6s per bot).
   - Frost voice bridge: nearby bots ingest new Frost `voice_history.jsonl` `heard`/`spoken` entries
     tagged with Frost's live position, so bots within 90m hear what Frost says on VOIP.
@@ -506,3 +508,9 @@ Server-side bots now form persistent, behavior-changing relationships instead of
     `{"text": "Ember, let's form an alliance!", "from": "Drew", "to_bot": "Ember"}` (optional `id`, `x`, `z`).
 - `GET :8766/status` includes per-bot `relationships` (trust, pact, seconds left, trade item) and
   `active_alliance` label, plus `ally_follow:<name>` modes showing pact movement live.
+
+Bot name targeting in human chat: mentioning a bot by name (fuzzy-tolerant for typos from low-FPS typing
+or Whisper STT, e.g. `"Eberm ..."` still routes to `Ember`) routes a broadcast or chat message directly to
+that bot even if it is far away; bots reply directly to the sender's `human_<steamId>` tag via status HUD
+banner delivery. Also `MissionServer.OnEvent` chat hook uses `ChatMessageEventTypeID` and writes
+`human_inbox.json` for the Python supervisor to ingest.
