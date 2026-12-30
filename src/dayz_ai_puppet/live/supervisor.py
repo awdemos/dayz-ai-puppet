@@ -157,29 +157,36 @@ class LiveRuntime:
         except Exception as exc:
             log.debug("status write failed: %s", exc)
 
+    def _server_ready(self) -> bool:
+        state_path = Path(self.bridge.state_client.fallback_file)
+        if state_path.exists() and time.time() - state_path.stat().st_mtime < 20.0:
+            return True
+        rpts = sorted(
+            (SERVER_DIR / "profiles").glob("DayZServer_*.RPT"), key=lambda p: p.stat().st_mtime
+        )
+        if rpts and time.time() - rpts[-1].stat().st_mtime < 300.0:
+            try:
+                tail = rpts[-1].read_bytes()[-120000:].decode("utf-8", errors="replace")
+                if "Player connect enabled" in tail:
+                    return True
+            except OSError:
+                pass
+        return False
+
     def ensure_server(self) -> None:
         if scan_server_pids():
-            return
-        log.info("Starting local DayZServer via separate systemd unit")
-        subprocess.Popen(
-            [
-                "systemd-run",
-                "--user",
-                "--unit=dayz-ai-server",
-                "--collect",
-                str(SERVER_DIR / "start-server.sh"),
-            ],
-            cwd=str(SERVER_DIR),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        deadline = time.time() + 180
-        state_path = self.bridge.state_client.fallback_file
-        while time.time() < deadline and self._running:
-            if scan_server_pids() and Path(state_path).exists():
-                if time.time() - Path(state_path).stat().st_mtime < 15.0:
+            deadline = time.time() + 90
+            while time.time() < deadline and self._running:
+                if self._server_ready():
                     return
+                self._stop_event.wait(2.0)
+        log.info("Starting local DayZServer via dayz-ai-server.service")
+        subprocess.run(["systemctl", "--user", "start", "dayz-ai-server.service"], timeout=30)
+        deadline = time.time() + 180
+        while time.time() < deadline and self._running:
+            if scan_server_pids() and self._server_ready():
+                log.info("DayZServer ready for client login")
+                return
             self._stop_event.wait(3.0)
 
     def ensure_client(self) -> bool:
@@ -218,8 +225,15 @@ class LiveRuntime:
 
         started = time.time()
         last_play_click = 0.0
+        server_check_counter = 0
         while time.time() - started < 320.0 and self._running and not self._stop_event.is_set():
             time.sleep(4.0)
+            server_check_counter += 1
+            if server_check_counter >= 4:
+                server_check_counter = 0
+                if not scan_server_pids():
+                    log.warning("Server exited during client connect; restarting server")
+                    return False
             gs = self.bridge.get_state()
             if gs.connected and gs.health > 0:
                 self.wm.place_and_focus()
@@ -324,6 +338,7 @@ class LiveRuntime:
                 loop_t0 = time.monotonic()
                 gs = self.bridge.get_state()
                 if not gs.connected:
+                    self.ensure_server()
                     self.ensure_client()
                     continue
 
