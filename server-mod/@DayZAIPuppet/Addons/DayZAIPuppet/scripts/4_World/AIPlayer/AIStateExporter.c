@@ -18,7 +18,7 @@ class AIStateExporter
         JsonFileLoader<AIStateData>.JsonSaveFile("$profile:DayZAIPuppet/state.json", state);
     }
 
-    static void ExportState(PlayerBase player, bool connected, string stance = "stand", string lastResult = "", int zombiesKilled = 0)
+    static void ExportState(PlayerBase player, bool connected, string stance = "stand", string lastResult = "", int zombiesKilled = 0, int trackedAlive = 0, float targetDist = -1.0, float targetHp = -1.0)
     {
         if (!player)
         {
@@ -31,6 +31,9 @@ class AIStateExporter
         state.stance = stance;
         state.last_action_result = lastResult;
         state.zombies_killed = zombiesKilled;
+        state.tracked_zombies_alive = trackedAlive;
+        state.tracked_target_dist = targetDist;
+        state.tracked_target_hp = targetHp;
         state.health = player.GetHealth("", "");
         state.blood = player.GetHealth("", "Blood");
         state.energy = player.GetStatEnergy().Get();
@@ -112,21 +115,12 @@ class AIStateExporter
             string label = "";
             if (PlayerBase.Cast(obj))
                 label = "Player";
-            else if (ZombieBase.Cast(obj))
+            else if (ZombieBase.Cast(obj) || DayZInfected.Cast(obj))
                 label = "Zombie";
             else
                 continue;
 
-            vector target = Vector(0, 0, 0);
-            PlayerBase pb = PlayerBase.Cast(obj);
-            if (pb)
-                target = pb.GetPosition();
-            else
-            {
-                ZombieBase zb = ZombieBase.Cast(obj);
-                if (zb)
-                    target = zb.GetPosition();
-            }
+            vector target = obj.GetPosition();
 
             float dx = target[0] - pos[0];
             float dz = target[2] - pos[2];
@@ -207,4 +201,7 @@ class AIStateData
     string stance = "stand";
     string last_action_result = "";
     int zombies_killed = 0;
+    int tracked_zombies_alive = 0;
+    float tracked_target_dist = -1.0;
+    float tracked_target_hp = -1.0;
 }

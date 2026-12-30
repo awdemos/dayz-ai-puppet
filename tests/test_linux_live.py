@@ -645,3 +645,21 @@ class TestLookThrottleAndAuditLog:
 def test_zombies_killed_state_parse_and_export():
     st = ServerStateClient(url="")._parse_state({"position": [1, 2, 3], "zombies_killed": 2})
     assert st.zombies_killed == 2 and st.to_dict()["zombies_killed"] == 2
+
+
+def test_tracked_zombie_coach_and_state_fields(tmp_path):
+    cmd_file = tmp_path / "command.json"
+    settings = Settings(server_command_file=str(cmd_file), kimi_api_key="x")
+    with patch("dayz_ai_puppet.loop.DayZAgent"):
+        loop = DayZAILoop(settings)
+    st = ServerStateClient(url="")._parse_state(
+        {
+            "position": [1, 2, 3],
+            "tracked_zombies_alive": 1,
+            "tracked_target_dist": 7.5,
+            "tracked_target_hp": 80.0,
+        }
+    )
+    assert st.tracked_zombies_alive == 1 and st.tracked_target_dist == 7.5
+    assert loop._run_bridge_coach(st) is True
+    assert json.loads(cmd_file.read_text())["action"] == "attack"

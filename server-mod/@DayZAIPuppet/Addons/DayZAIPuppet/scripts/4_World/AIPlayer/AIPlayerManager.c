@@ -24,7 +24,9 @@ class AIPlayerManager
     protected bool m_AutoEscapeWater = true;
     protected bool m_LogCommands = true;
     protected int m_ZombiesKilled = 0;
-    protected ref array<ZombieBase> m_TrackedZombies = new array<ZombieBase>();
+    protected ref array<EntityAI> m_TrackedZombies = new array<EntityAI>();
+    protected bool m_PursueMelee = false;
+    protected int m_MeleeCooldownTicks = 0;
     protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
@@ -282,7 +284,13 @@ class AIPlayerManager
     void ExportState()
     {
         if (m_AIPlayer)
-            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult, m_ZombiesKilled);
+        {
+            int tAlive = 0;
+            float tDist = -1.0;
+            float tHp = -1.0;
+            GetTrackedStats(tAlive, tDist, tHp);
+            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult, m_ZombiesKilled, tAlive, tDist, tHp);
+        }
         else if (!m_ExportRunning)
             AIStateExporter.ExportDisconnected();
     }
@@ -574,25 +582,25 @@ class AIPlayerManager
             ztype = param;
 
         vector fwd = RotateForwardYaw(player.GetDirection(), 0.0);
-        vector sp = Vector(pos[0] + fwd[0] * 8.0, pos[1], pos[2] + fwd[2] * 8.0);
+        vector sp = Vector(pos[0] + fwd[0] * 5.0, pos[1], pos[2] + fwd[2] * 5.0);
         for (int k = 0; k < 4; k++)
         {
             vector d = RotateForwardYaw(fwd, k * 45.0);
-            float tx = pos[0] + d[0] * 8.0;
-            float tz = pos[2] + d[2] * 8.0;
+            float tx = pos[0] + d[0] * 5.0;
+            float tz = pos[2] + d[2] * 5.0;
             float sy = GetGame().SurfaceY(tx, tz);
             if (sy >= 1.5)
             {
-                sp = Vector(tx, sy + 0.3, tz);
+                sp = Vector(tx, sy + 0.2, tz);
                 break;
             }
         }
 
         Object obj = GetGame().CreateObject(ztype, sp, false, true);
-        ZombieBase zb = ZombieBase.Cast(obj);
-        if (zb)
+        EntityAI ze = EntityAI.Cast(obj);
+        if (ze && IsInfectedObject(obj))
         {
-            m_TrackedZombies.Insert(zb);
+            m_TrackedZombies.Insert(ze);
             m_LastResult = "spawned training zombie " + ztype + " (active AI)";
         }
         else
@@ -610,7 +618,7 @@ class AIPlayerManager
     {
         for (int i = m_TrackedZombies.Count() - 1; i >= 0; i--)
         {
-            ZombieBase z = m_TrackedZombies.Get(i);
+            EntityAI z = m_TrackedZombies.Get(i);
             bool dead = false;
             if (!z)
                 dead = true;
@@ -621,24 +629,62 @@ class AIPlayerManager
             {
                 m_ZombiesKilled++;
                 m_TrackedZombies.Remove(i);
-                m_LastResult = "KILLED training zombie! total kills=" + m_ZombiesKilled.ToString();
+                m_PursueMelee = false;
+                m_LastResult = "KILLED zombie! total kills=" + m_ZombiesKilled.ToString();
                 Print("[DayZAIPuppet] Zombie killed by puppet. Total kills=" + m_ZombiesKilled.ToString());
             }
         }
     }
 
-    ZombieBase FindNearestZombie(PlayerBase player, float radius)
+    bool IsInfectedObject(Object obj)
+    {
+        if (!obj)
+            return false;
+        if (DayZInfected.Cast(obj))
+            return true;
+        return ZombieBase.Cast(obj) != null;
+    }
+
+    EntityAI FindNearestInfected(PlayerBase player, float radius)
     {
         vector pos = player.GetPosition();
         array<Object> objects = new array<Object>();
         GetGame().GetObjectsAtPosition(pos, radius, objects, null);
-        ZombieBase best = null;
+        EntityAI best = null;
         float bestDist = radius + 1.0;
         foreach (Object obj : objects)
         {
-            ZombieBase z = ZombieBase.Cast(obj);
-            if (!z || z == player)
+            if (!IsInfectedObject(obj))
                 continue;
+            EntityAI ze = EntityAI.Cast(obj);
+            if (!ze || ze.GetHealth("", "") <= 0.0)
+                continue;
+            vector zp = ze.GetPosition();
+            float ddx = zp[0] - pos[0];
+            float ddz = zp[2] - pos[2];
+            float d = Math.Sqrt(ddx * ddx + ddz * ddz);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = ze;
+            }
+        }
+        return best;
+    }
+
+    void GetTrackedStats(out int alive, out float dist, out float hp)
+    {
+        alive = 0;
+        dist = -1.0;
+        hp = -1.0;
+        float bestDist = 999999.0;
+        vector pos = m_AIPlayer.GetPosition();
+        for (int i = 0; i < m_TrackedZombies.Count(); i++)
+        {
+            EntityAI z = m_TrackedZombies.Get(i);
+            if (!z || z.GetHealth("", "") <= 0.0)
+                continue;
+            alive++;
             vector zp = z.GetPosition();
             float ddx = zp[0] - pos[0];
             float ddz = zp[2] - pos[2];
@@ -646,10 +692,34 @@ class AIPlayerManager
             if (d < bestDist)
             {
                 bestDist = d;
-                best = z;
+                dist = d;
+                hp = z.GetHealth("", "");
             }
         }
-        return best;
+    }
+
+    void MeleeStrike(PlayerBase player, EntityAI zt)
+    {
+        FaceEntity(player, zt);
+        EntityAI hands = player.GetHumanInventory().GetEntityInHands();
+        string wtype = "bare hands";
+        float coef = 1.8;
+        if (hands)
+        {
+            wtype = hands.GetType();
+            if (wtype == "KitchenKnife" || wtype == "HuntingKnife" || wtype == "CombatKnife" || wtype == "Machete")
+                coef = 4.5;
+            else if (IsMeleeType(wtype))
+                coef = 5.5;
+        }
+
+        zt.ProcessDirectDamage(DamageType.CLOSE_COMBAT, player, "", "MeleeFist", vector.Zero, coef);
+        m_MeleeCooldownTicks = 5;
+        float hpLeft = zt.GetHealth("", "");
+        if (hpLeft < 0.0)
+            hpLeft = 0.0;
+        m_LastResult = "melee hit zombie with " + wtype + " (hp left " + Math.Round(hpLeft).ToString() + ")";
+        Print("[DayZAIPuppet] Bridge melee strike: " + m_LastResult);
     }
 
     void FaceEntity(PlayerBase player, EntityAI target)
@@ -687,29 +757,28 @@ class AIPlayerManager
             }
         }
 
-        ZombieBase z = FindNearestZombie(player, 3.5);
-        if (!z)
+        EntityAI zClose = FindNearestInfected(player, 3.5);
+        if (zClose)
         {
-            m_LastResult = "attack: no zombie within 3.5m";
-            Print("[DayZAIPuppet] Bridge attack: " + m_LastResult);
+            if (m_MeleeCooldownTicks <= 0)
+                MeleeStrike(player, zClose);
+            m_PursueMelee = true;
             return;
         }
 
-        FaceEntity(player, z);
-        string wtype = "bare hands";
-        float coef = 1.6;
-        if (hands)
+        EntityAI zNear = FindNearestInfected(player, 70.0);
+        if (zNear)
         {
-            wtype = hands.GetType();
-            if (wtype == "KitchenKnife" || wtype == "HuntingKnife" || wtype == "CombatKnife" || wtype == "Machete")
-                coef = 4.0;
-            else if (IsMeleeType(wtype))
-                coef = 5.0;
+            m_PursueMelee = true;
+            m_TargetBearing = -1.0;
+            m_LastResult = "pursuing zombie into melee range";
+            Print("[DayZAIPuppet] Bridge attack: pursuing zombie");
         }
-
-        z.ProcessDirectDamage(DamageType.CLOSE_COMBAT, player, "", "MeleeFist", vector.Zero, coef);
-        m_LastResult = "melee attack with " + wtype + " hit zombie (coef " + coef.ToString() + ")";
-        Print("[DayZAIPuppet] Bridge attack: " + m_LastResult);
+        else
+        {
+            m_LastResult = "attack: no zombie within 70m";
+            Print("[DayZAIPuppet] Bridge attack: " + m_LastResult);
+        }
     }
 
     void DoShoot(PlayerBase player)
@@ -745,7 +814,7 @@ class AIPlayerManager
             return;
         }
 
-        ZombieBase target = FindNearestZombie(player, 60.0);
+        EntityAI target = FindNearestInfected(player, 60.0);
         if (target)
             FaceEntity(player, target);
 
@@ -761,7 +830,15 @@ class AIPlayerManager
         Print("[DayZAIPuppet] Bridge shoot: " + m_LastResult);
     }
 
-    bool SafeGroundStep(float tx, float tz, float curY, out float outY)
+    bool BoxClearAt(vector center)
+    {
+        array<Object> excluded = new array<Object>();
+        excluded.Insert(m_AIPlayer);
+        array<Object> hits = new array<Object>();
+        return !GetGame().IsBoxCollidingGeometry(center, Vector(0, 0, 1), Vector(0.65, 1.3, 0.65), ObjIntersectView, ObjIntersectGeom, excluded, hits, CollisionFlags.ONLYSTATIC);
+    }
+
+    bool SafeGroundStep(PlayerBase player, float tx, float tz, float curY, out float outY)
     {
         float sy = GetGame().SurfaceY(tx, tz);
         if (curY < 1.2)
@@ -777,7 +854,16 @@ class AIPlayerManager
             return false;
         if (sy - curY > 4.5)
             return false;
+
         outY = sy + 0.05;
+        vector ppos = player.GetPosition();
+        float mx = (ppos[0] + tx) * 0.5;
+        float mz = (ppos[2] + tz) * 0.5;
+        float msy = GetGame().SurfaceY(mx, mz);
+        if (!BoxClearAt(Vector(mx, msy + 0.85, mz)))
+            return false;
+        if (!BoxClearAt(Vector(tx, outY + 0.8, tz)))
+            return false;
         return true;
     }
 
@@ -809,7 +895,8 @@ class AIPlayerManager
                     m_MoveRemaining = 0.0;
                     m_StrafeRemaining = 0.0;
                     m_TargetBearing = -1.0;
-                }
+                                  m_PursueMelee = false;
+  }
                 else if (data.action == "loot")
                 {
                     m_MoveRemaining = 0.0;
@@ -856,6 +943,7 @@ class AIPlayerManager
                 }
                 else
                 {
+                    m_PursueMelee = false;
                     if (data.heading_bearing >= 0.0)
                     {
                         m_TargetBearing = data.heading_bearing;
@@ -885,6 +973,74 @@ class AIPlayerManager
             m_AIPlayer.SetDirection(Vector(SinDeg(m_TargetBearing), 0.0, CosDeg(m_TargetBearing)));
         }
 
+        if (m_MeleeCooldownTicks > 0)
+            m_MeleeCooldownTicks--;
+
+        if (m_PursueMelee)
+        {
+            EntityAI zt = FindNearestInfected(m_AIPlayer, 80.0);
+            if (!zt)
+            {
+                m_PursueMelee = false;
+            }
+            else
+            {
+                m_MoveRemaining = 0.0;
+                m_StrafeRemaining = 0.0;
+                vector pp = m_AIPlayer.GetPosition();
+                vector zp = zt.GetPosition();
+                float pdx = zp[0] - pp[0];
+                float pdz = zp[2] - pp[2];
+                float pzd = Math.Sqrt(pdx * pdx + pdz * pdz);
+                if (pzd <= 0.05)
+                    pzd = 0.05;
+                float dirX = pdx / pzd;
+                float dirZ = pdz / pzd;
+
+                if (pzd > 2.4)
+                {
+                    m_AIPlayer.SetDirection(Vector(dirX, 0.0, dirZ));
+                    float stepM = pzd - 2.2;
+                    if (stepM > 0.8)
+                        stepM = 0.8;
+                    float tnx = pp[0] + dirX * stepM;
+                    float tnz = pp[2] + dirZ * stepM;
+                    float pOutY = pp[1];
+                    bool chased = false;
+                    if (SafeGroundStep(m_AIPlayer, tnx, tnz, pp[1], pOutY))
+                    {
+                        m_AIPlayer.SetPosition(Vector(tnx, pOutY, tnz));
+                        chased = true;
+                    }
+                    else
+                    {
+                        float o1 = pp[1];
+                        float o2 = pp[1];
+                        if (SafeGroundStep(m_AIPlayer, tnx, pp[2], pp[1], o1))
+                        {
+                            m_AIPlayer.SetPosition(Vector(tnx, o1, pp[2]));
+                            chased = true;
+                        }
+                        else if (SafeGroundStep(m_AIPlayer, pp[0], tnz, pp[1], o2))
+                        {
+                            m_AIPlayer.SetPosition(Vector(pp[0], o2, tnz));
+                            chased = true;
+                        }
+                    }
+                    if (!chased)
+                    {
+                        m_PursueMelee = false;
+                        m_LastResult = "pursuit blocked by wall/obstacle; need alternate route";
+                    }
+                }
+
+                if (m_PursueMelee && pzd <= 3.0 && m_MeleeCooldownTicks <= 0)
+                {
+                    MeleeStrike(m_AIPlayer, zt);
+                }
+            }
+        }
+
         UpdateTrackedKills();
 
         vector curDir = m_AIPlayer.GetDirection();
@@ -896,7 +1052,7 @@ class AIPlayerManager
         float stepLen = Math.Sqrt(vx * vx + vz * vz);
         if (stepLen > 0.001)
         {
-            float maxStep = 1.5;
+            float maxStep = 1.0;
             float factor = 1.0;
             if (stepLen > maxStep)
                 factor = maxStep / stepLen;
@@ -910,7 +1066,7 @@ class AIPlayerManager
 
             float outY1 = pos[1];
             bool placed = false;
-            if (SafeGroundStep(nx, nz, pos[1], outY1))
+            if (SafeGroundStep(m_AIPlayer, nx, nz, pos[1], outY1))
             {
                 ny = outY1;
                 m_AIPlayer.SetPosition(Vector(nx, ny, nz));
@@ -924,13 +1080,13 @@ class AIPlayerManager
                 float axZ = pos[2] + dz;
                 float outYA = pos[1];
                 float outYB = pos[1];
-                if (SafeGroundStep(axX, pos[2], pos[1], outYA))
+                if (SafeGroundStep(m_AIPlayer, axX, pos[2], pos[1], outYA))
                 {
                     m_AIPlayer.SetPosition(Vector(axX, outYA, pos[2]));
                     placed = true;
                     m_MoveRemaining = m_MoveRemaining * (1.0 - factor);
                 }
-                else if (SafeGroundStep(pos[0], axZ, pos[1], outYB))
+                else if (SafeGroundStep(m_AIPlayer, pos[0], axZ, pos[1], outYB))
                 {
                     m_AIPlayer.SetPosition(Vector(pos[0], outYB, axZ));
                     placed = true;
@@ -960,7 +1116,7 @@ class AIPlayerManager
                 float sideOutY = pos[1];
                 float sgx = pos[0] + rightVec[0] * 2.0;
                 float sgz = pos[2] + rightVec[2] * 2.0;
-                if (SafeGroundStep(sgx, sgz, pos[1], sideOutY))
+                if (SafeGroundStep(m_AIPlayer, sgx, sgz, pos[1], sideOutY))
                 {
                     m_AIPlayer.SetPosition(Vector(sgx, sideOutY, sgz));
                     m_LastResult = "sidestepped obstacle to right";
