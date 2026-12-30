@@ -397,3 +397,37 @@ Bot admin HTTP API on `127.0.0.1:8766` (`BOTS_ADMIN_PORT`):
 - `GET /status` or `/bots`: per-bot health, blood, energy, position, inventory, kills, nearby targets,
   current mode, last line, and recent social feed entries.
 - `POST /speak` with `{"bot": "Ember", "text": "..."}`: post a line for a bot (by name or id) into the feed.
+
+## Batched Multi-Bot Bridge and LLM Pool (scaled 60-100 architecture)
+
+The server-side bot system now uses a batched bridge for 10 to 100+ bots (one loop instead of per-bot file
+timers):
+- Server `AIServerBots` runs four timers total for all bots: config hot-reload every 10s, batch command
+  read every 1.0s, physics/movement step every 0.25s for all bots (`MoveAllBots`), and batch state export
+  every 2.5s. Bots themselves have no individual timers.
+- State file `$profile:DayZAIPuppet/bots/bots_state.json` uses flat parallel primitive arrays (`ids`,
+  `names`, `connected`, `health`, `blood`, `energy`, `water`, `posX/posY/posZ`, `moveRemaining`,
+  `zombiesKilled`, `lastSeq`, `nearbyTargets` pipe-joined strings, `nearbyItems` pipe-joined strings,
+  `inventory` comma-joined, `moveTicks`, `serverTimeMs`) so Enforce JSON serialization is reliable.
+- Command file `bots/bots_cmd.json` is written atomically by Python (`os.replace` via `.tmp` rename)
+  with flat parallel arrays. Commands stay in Python's pending map until acknowledged via `lastSeq` in
+  state export (at-least-once delivery, idempotent on `m_LastCommandSeq`).
+- Shared 50m grid-cell spatial cache (`4s` TTL) calls `GetObjectsAtPosition` once per cell and reuses the
+  result list for nearby targets and items for all bots in that cell, instead of two scans per bot.
+- Controller `python -m dayz_ai_puppet.bots` runs ONE loop (default 1s, `BOTS_LOOP_S`) reading the batch
+  state once, running pure-Python `SurvivalPolicy` per bot (LLM calls on a bounded shared thread pool),
+  and writing one batch command file. No 100-thread file poller.
+- Multi-pool LLM routing: `LivePlanner` supports `PLANNER_EXTRA_BASE_URLS` (comma-separated, e.g. Spark
+  vLLM `http://localhost:8320/v1` alongside Mac Studio `http://localhost:8331/v1`) with round-robin
+  rotation, per-request failover, auto model id detection per endpoint (`/v1/models`), per-request
+  timeout (`BOTS_LLM_TIMEOUT_S`, default 25s), and per-endpoint `calls/ok/fail/avg_ms` stats exposed in
+  `GET :8766/status` under `llm_pool`.
+- Simulation speed telemetry: `moveTicks` and `serverTimeMs` in batch state give real `sim_rate`
+  (`server_ms / wall_ms`, 1.0 = full real-time) and `server_move_ticks_per_s` (nominal 4.0/s) in
+  `/status` and appended every 5s to `$profile:DayZAIPuppet/bots/metrics.jsonl` for load tests.
+- Zone-local social feed: bots only hear/reply to feed messages within 90m of their position, with a
+  token bucket (`BOTS_SOCIAL_RATE_PER_S`, default 1.2/s, burst 2) and inflight cap
+  (`BOTS_SOCIAL_MAX_INFLIGHT`, default 6). Directed replies bypass token bucket (still concurrency capped).
+- Multi-cluster spawns in `bots.json`: optional `originXs` and `originZs` float arrays (town centers).
+  Bots spawn in groups of 4 per cluster (`cluster = (i // 4) % len(originXs)`) with golden-angle offsets
+  inside `spreadMeters` so groups share a town and social radius while spreading across the map.

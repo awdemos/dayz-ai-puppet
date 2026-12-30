@@ -4,8 +4,8 @@ class AIServerBot : AIPlayerManager
     protected string m_BotName = "Bot";
     protected string m_BotDir = "";
     protected vector m_BotSpawnPos = Vector(0, 0, 0);
-    protected float m_PrevHealth = -1.0;
     protected float m_DeadAtMs = -1.0;
+    protected float m_BotPrevHealth = 100.0;
 
     void InitBot(string botId, string botName, vector spawnPos)
     {
@@ -13,40 +13,85 @@ class AIServerBot : AIPlayerManager
         m_BotName = botName;
         m_BotSpawnPos = spawnPos;
         m_BotDir = "$profile:DayZAIPuppet/bots/" + botId + "/";
-        MakeDirectory("$profile:DayZAIPuppet/bots");
-        MakeDirectory(m_BotDir);
         m_MaxCommandDistance = 60.0;
         m_AutoEscapeWater = true;
         m_BridgeEnabled = true;
         m_LogCommands = false;
         m_SpawnedStandalone = true;
-
         SpawnFreshBot();
+        Print("[DayZAIPuppet] Server bot " + m_BotName + " (" + m_BotId + ") spawned at " + m_AIPlayer.GetPosition().ToString());
+    }
 
-        if (!m_StateExportTimer)
-            m_StateExportTimer = new Timer(CALL_CATEGORY_SYSTEM);
-        m_StateExportTimer.Run(2.0, this, "BotExportState", NULL, true);
+    string GetBotId()
+    {
+        return m_BotId;
+    }
 
-        if (!m_ControlTimer)
-            m_ControlTimer = new Timer(CALL_CATEGORY_SYSTEM);
-        m_ControlTimer.Run(0.25, this, "TickControl", NULL, true);
+    string GetBotName()
+    {
+        return m_BotName;
+    }
 
-        BotExportState();
-        Print("[DayZAIPuppet] Server bot " + m_BotName + " (" + m_BotId + ") started at " + m_BotSpawnPos.ToString());
+    PlayerBase GetBotEntity()
+    {
+        return m_AIPlayer;
+    }
+
+    float GetBotMoveRemaining()
+    {
+        return m_MoveRemaining;
+    }
+
+    int GetBotLastSeq()
+    {
+        return m_LastCommandSeq;
+    }
+
+    int GetBotKills()
+    {
+        return m_ZombiesKilled;
+    }
+
+    string GetBotStance()
+    {
+        return m_StanceName;
+    }
+
+    string GetBotLastResult()
+    {
+        return m_LastResult;
+    }
+
+    void GetBotTracked(out int alive, out float dist, out float hp)
+    {
+        GetTrackedStats(alive, dist, hp);
+    }
+
+    void MaintainBotLifecycle()
+    {
+        float nowMs = GetGame().GetTime();
+        if (m_AIPlayer)
+        {
+            if (m_AIPlayer.GetHealth("", "") <= 0.0)
+            {
+                Print("[DayZAIPuppet] Server bot " + m_BotName + " died; respawning in 15s");
+                GetGame().ObjectDelete(m_AIPlayer);
+                m_AIPlayer = NULL;
+                m_DeadAtMs = nowMs;
+            }
+            return;
+        }
+        if (m_DeadAtMs < 0.0 || nowMs - m_DeadAtMs >= 15000.0)
+            SpawnFreshBot();
     }
 
     void ShutdownBot()
     {
-        if (m_StateExportTimer)
-            m_StateExportTimer.Stop();
-        if (m_ControlTimer)
-            m_ControlTimer.Stop();
         if (m_AIPlayer)
         {
             GetGame().ObjectDelete(m_AIPlayer);
             m_AIPlayer = NULL;
         }
-        AIStateExporter.ExportDisconnected(m_BotDir + "state.json");
     }
 
     void OutfitBot(PlayerBase player)
@@ -102,133 +147,120 @@ class AIServerBot : AIPlayerManager
         m_ZombiesKilled = 0;
         m_TrackedZombies.Clear();
         m_LastResult = "spawned at starting position";
-        m_PrevHealth = 100.0;
+        m_BotPrevHealth = 100.0;
         m_DeadAtMs = -1.0;
     }
 
-    void BotExportState()
+    void ApplyBatchCommand(AICommandsBatch batch, int idx)
     {
-        float nowMs = GetGame().GetTime();
-        if (m_AIPlayer)
-        {
-            float hp = m_AIPlayer.GetHealth("", "");
-            if (hp <= 0.0)
-            {
-                Print("[DayZAIPuppet] Server bot " + m_BotName + " died; respawning in 15s");
-                GetGame().ObjectDelete(m_AIPlayer);
-                m_AIPlayer = NULL;
-                m_DeadAtMs = nowMs;
-                AIStateExporter.ExportDisconnected(m_BotDir + "state.json");
-                return;
-            }
-
-            int tAlive = 0;
-            float tDist = -1.0;
-            float tHp = -1.0;
-            GetTrackedStats(tAlive, tDist, tHp);
-            AIStateExporter.ExportState(m_AIPlayer, true, m_StanceName, m_LastResult, m_ZombiesKilled, tAlive, tDist, tHp, m_LastCommandSeq, m_MoveRemaining, m_BotDir + "state.json", m_PrevHealth);
-            m_PrevHealth = hp;
+        if (!m_AIPlayer || !m_BridgeEnabled)
             return;
-        }
-
-        if (m_DeadAtMs < 0.0 || nowMs - m_DeadAtMs >= 15000.0)
-        {
-            SpawnFreshBot();
-            BotExportState();
-        }
+        AICommandData data = new AICommandData();
+        data.seq = batch.seqs.Get(idx);
+        data.action = batch.actions.Get(idx);
+        if (idx < batch.params.Count())
+            data.param = batch.params.Get(idx);
+        if (idx < batch.distances.Count())
+            data.distance = batch.distances.Get(idx);
+        if (idx < batch.rights.Count())
+            data.right = batch.rights.Get(idx);
+        if (idx < batch.yawDeltas.Count())
+            data.yaw_delta = batch.yawDeltas.Get(idx);
+        if (idx < batch.headingBearings.Count())
+            data.heading_bearing = batch.headingBearings.Get(idx);
+        ApplyCommandData(data);
     }
 
-    override void TickControl()
+    void ApplyCommandData(AICommandData data)
     {
         if (!m_AIPlayer)
             return;
+        if (data.seq != m_LastCommandSeq)
+        {
 
-        if (!m_BridgeEnabled)
+        m_LastCommandSeq = data.seq;
+        if (false)
+            Print("[DayZAIPuppet] Bot cmd seq=" + data.seq + " action=" + data.action + " dist=" + data.distance + " right=" + data.right + " yaw=" + data.yaw_delta + " param=" + data.param);
+        if (data.action == "stop")
         {
             m_MoveRemaining = 0.0;
             m_StrafeRemaining = 0.0;
             m_TargetBearing = -1.0;
-            return;
-        }
-
-        string cmdPath = m_BotDir + "command.json";
-        if (FileExist(cmdPath))
-        {
-            AICommandData data = new AICommandData();
-            JsonFileLoader<AICommandData>.JsonLoadFile(cmdPath, data);
-            if (data.seq != m_LastCommandSeq)
-            {
-                m_LastCommandSeq = data.seq;
-                if (false)
-                    Print("[DayZAIPuppet] Bot cmd seq=" + data.seq + " action=" + data.action + " dist=" + data.distance + " right=" + data.right + " yaw=" + data.yaw_delta + " param=" + data.param);
-                if (data.action == "stop")
-                {
-                    m_MoveRemaining = 0.0;
-                    m_StrafeRemaining = 0.0;
-                    m_TargetBearing = -1.0;
-                                  m_PursueMelee = false;
+                          m_PursueMelee = false;
   }
-                else if (data.action == "loot")
-                {
-                    m_MoveRemaining = 0.0;
-                    m_StrafeRemaining = 0.0;
-                    DoLoot(m_AIPlayer, data.param);
-                }
-                else if (data.action == "equip")
-                {
-                    DoEquip(m_AIPlayer, data.param);
-                }
-                else if (data.action == "drop")
-                {
-                    DoDrop(m_AIPlayer, data.param);
-                }
-                else if (data.action == "stance")
-                {
-                    SetPuppetStance(m_AIPlayer, data.param);
-                }
-                else if (data.action == "spawn_zombie")
-                {
-                    m_MoveRemaining = 0.0;
-                    m_StrafeRemaining = 0.0;
-                    DoSpawnTrainingZombie(m_AIPlayer, data.param);
-                }
-                else if (data.action == "attack")
-                {
-                    DoAttackMelee(m_AIPlayer);
-                }
-                else if (data.action == "shoot")
-                {
-                    DoShoot(m_AIPlayer);
-                }
-                else if (data.action == "eat")
-                {
-                    DoEat(m_AIPlayer);
-                }
-                else if (data.action == "drink")
-                {
-                    DoDrink(m_AIPlayer);
-                }
-                else if (data.action == "heal")
-                {
-                    DoHeal(m_AIPlayer);
-                }
-                else
-                {
-                    m_PursueMelee = false;
-                    if (data.heading_bearing >= 0.0)
-                    {
-                        m_TargetBearing = data.heading_bearing;
-                    }
-                    else if (data.yaw_delta != 0.0)
-                    {
-                        m_TargetBearing = -1.0;
-                        vector turned = RotateForwardYaw(m_AIPlayer.GetDirection(), data.yaw_delta);
-                        m_AIPlayer.SetDirection(turned);
-                    }
-                    m_MoveRemaining = ClampCommandMeters(data.distance);
-                    m_StrafeRemaining = ClampCommandMeters(data.right);
-                }
+        else if (data.action == "loot")
+        {
+            m_MoveRemaining = 0.0;
+            m_StrafeRemaining = 0.0;
+            DoLoot(m_AIPlayer, data.param);
+        }
+        else if (data.action == "equip")
+        {
+            DoEquip(m_AIPlayer, data.param);
+        }
+        else if (data.action == "drop")
+        {
+            DoDrop(m_AIPlayer, data.param);
+        }
+        else if (data.action == "stance")
+        {
+            SetPuppetStance(m_AIPlayer, data.param);
+        }
+        else if (data.action == "spawn_zombie")
+        {
+            m_MoveRemaining = 0.0;
+            m_StrafeRemaining = 0.0;
+            DoSpawnTrainingZombie(m_AIPlayer, data.param);
+        }
+        else if (data.action == "attack")
+        {
+            DoAttackMelee(m_AIPlayer);
+        }
+        else if (data.action == "shoot")
+        {
+            DoShoot(m_AIPlayer);
+        }
+        else if (data.action == "eat")
+        {
+            DoEat(m_AIPlayer);
+        }
+        else if (data.action == "drink")
+        {
+            DoDrink(m_AIPlayer);
+        }
+        else if (data.action == "heal")
+        {
+            DoHeal(m_AIPlayer);
+        }
+        else
+        {
+            m_PursueMelee = false;
+            if (data.heading_bearing >= 0.0)
+            {
+                m_TargetBearing = data.heading_bearing;
             }
+            else if (data.yaw_delta != 0.0)
+            {
+                m_TargetBearing = -1.0;
+                vector turned = RotateForwardYaw(m_AIPlayer.GetDirection(), data.yaw_delta);
+                m_AIPlayer.SetDirection(turned);
+            }
+            m_MoveRemaining = ClampCommandMeters(data.distance);
+            m_StrafeRemaining = ClampCommandMeters(data.right);
+        }
+    
+        }
+    }
+
+    void MoveStep()
+    {
+        if (!m_AIPlayer || !m_BridgeEnabled)
+            return;
+        if (m_AIPlayer.GetHealth("", "") <= 0.0)
+        {
+            m_MoveRemaining = 0.0;
+            m_StrafeRemaining = 0.0;
+            return;
         }
 
         if (m_AutoEscapeWater && m_AIPlayer.GetPosition()[1] < 1.1)
@@ -397,5 +429,103 @@ class AIServerBot : AIPlayerManager
                 m_StrafeRemaining = 0.0;
             }
         }
+    }
+
+    string Compass8(float bearing)
+    {
+        if (bearing < 0.0)
+            bearing += 360.0;
+        if (bearing >= 337.5 || bearing < 22.5) return "N";
+        if (bearing < 67.5) return "NE";
+        if (bearing < 112.5) return "E";
+        if (bearing < 157.5) return "SE";
+        if (bearing < 202.5) return "S";
+        if (bearing < 247.5) return "SW";
+        if (bearing < 292.5) return "W";
+        return "NW";
+    }
+
+    void BuildNearbyStrings(array<Object> objects, out string targetsJoined, out string itemsJoined)
+    {
+        targetsJoined = "";
+        itemsJoined = "";
+        if (!m_AIPlayer || !objects)
+            return;
+        vector pos = m_AIPlayer.GetPosition();
+        int tCount = 0;
+        foreach (Object obj : objects)
+        {
+            if (tCount >= 8 || !obj || obj == m_AIPlayer)
+                continue;
+            string label = "";
+            if (PlayerBase.Cast(obj))
+                label = "Player";
+            else if (IsInfectedObject(obj))
+                label = "Zombie";
+            else
+                continue;
+            vector tp = obj.GetPosition();
+            float dx = tp[0] - pos[0];
+            float dz = tp[2] - pos[2];
+            float dist = Math.Sqrt(dx * dx + dz * dz);
+            if (dist < 1.0 || dist > 40.0)
+                continue;
+            float bearing = Math.Atan2(dx, dz) * Math.RAD2DEG;
+            string s = label + " (" + Math.Round(dist).ToString() + "m " + Compass8(bearing) + ")";
+            if (targetsJoined != "")
+                targetsJoined = targetsJoined + "|";
+            targetsJoined = targetsJoined + s;
+            tCount++;
+        }
+
+        int iCount = 0;
+        foreach (Object obj2 : objects)
+        {
+            if (iCount >= 10)
+                break;
+            ItemBase item = ItemBase.Cast(obj2);
+            if (!item)
+                continue;
+            vector ip = item.GetPosition();
+            float ix = ip[0] - pos[0];
+            float iz = ip[2] - pos[2];
+            float idist = Math.Sqrt(ix * ix + iz * iz);
+            if (idist < 0.5 || idist > 35.0)
+                continue;
+            float ib = Math.Atan2(ix, iz) * Math.RAD2DEG;
+            string s2 = item.GetType() + " (" + Math.Round(idist).ToString() + "m " + Compass8(ib) + ")";
+            if (itemsJoined != "")
+                itemsJoined = itemsJoined + "|";
+            itemsJoined = itemsJoined + s2;
+            iCount++;
+        }
+    }
+
+    string CollectInventoryJoined()
+    {
+        string joined = "";
+        if (!m_AIPlayer)
+            return joined;
+        array<EntityAI> items = new array<EntityAI>();
+        m_AIPlayer.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
+        int n = 0;
+        for (int i = 0; i < items.Count() && n < 25; i++)
+        {
+            EntityAI it = items.Get(i);
+            if (!it)
+                continue;
+            if (joined != "")
+                joined = joined + ",";
+            joined = joined + it.GetType();
+            n++;
+        }
+        return joined;
+    }
+
+    float ConsumeRecentDamage(float curHealth)
+    {
+        float rd = m_BotPrevHealth - curHealth;
+        m_BotPrevHealth = curHealth;
+        return rd;
     }
 }

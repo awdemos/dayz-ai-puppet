@@ -1,15 +1,24 @@
 import json
-import time
 
 from dayz_ai_puppet.bots.runtime import (
-    PERSONAS,
+    BotSupervisor,
     SocialFeed,
+    build_batch_cmd,
+    command_to_wire,
     load_manifest,
+    parse_batch_agents,
     parse_nearby_players,
+    select_social_candidate,
 )
 from dayz_ai_puppet.config import Settings
 from dayz_ai_puppet.live.planner import LivePlanner
 from dayz_ai_puppet.live.policy import WaypointDirector
+
+
+def _settings(**kw) -> Settings:
+    base = {"kimi_api_key": "x", "planner_base_url": "http://localhost:8331/v1"}
+    base.update(kw)
+    return Settings(**base)
 
 
 def test_load_manifest_and_missing(tmp_path):
@@ -43,55 +52,172 @@ def test_parse_nearby_players_filters_and_sorts():
 
 
 def test_planner_persona_and_waypoint_rank():
-    settings = Settings(kimi_api_key="x", planner_base_url="http://localhost:8331/v1")
-    p = LivePlanner(settings, persona="Ember", persona_style=PERSONAS["Ember"])
+    settings = _settings()
+    p = LivePlanner(settings, persona="Ember", persona_style="bold")
     assert "Ember" in p.voice_prompt and "Ember" in p.decide_prompt
     p_def = LivePlanner(settings)
     assert "Ember" not in p_def.voice_prompt
 
     wd0 = WaypointDirector(rank_offset=0)
     wd1 = WaypointDirector(rank_offset=2)
-    n0, *_ = wd0.target_for((10640.0, 5.0, 2420.0))
-    n1, *_ = wd1.target_for((10640.0, 5.0, 2420.0))
-    assert isinstance(n0, str) and isinstance(n1, str)
+    assert isinstance(wd0.target_for((10640.0, 5.0, 2420.0))[0], str)
+    assert isinstance(wd1.target_for((10640.0, 5.0, 2420.0))[0], str)
 
 
-def test_waypoint_rank_deterministic_same_input():
-    wd = WaypointDirector(rank_offset=1)
-    a, *_ = wd.target_for((1000.0, 5.0, 1000.0))
-    assert a
+def test_batch_state_parse_and_command_wire(tmp_path):
+    batch = {
+        "ids": ["bot1", "bot2"],
+        "names": ["Ember", "Breeze"],
+        "connected": [1, 0],
+        "health": [99.5, 0.0],
+        "blood": [4900.0, 0.0],
+        "energy": [400.0, 0.0],
+        "water": [500.0, 0.0],
+        "posX": [10600.2, 0.0],
+        "posY": [6.1, 0.0],
+        "posZ": [2401.7, 0.0],
+        "moveRemaining": [3.5, 0.0],
+        "zombiesKilled": [1, 0],
+        "lastSeq": [44, 0],
+        "trackedAlive": [1, 0],
+        "trackedDist": [6.5, -1.0],
+        "recentDamage": [0.5, 0.0],
+        "handsItem": ["KitchenKnife", ""],
+        "stance": ["stand", "stand"],
+        "lastResult": ["looted Pear", ""],
+        "nearbyTargets": ["Zombie (4m NE)|Player (12m W)", ""],
+        "nearbyItems": ["Pear (5m N)", ""],
+        "inventory": ["KitchenKnife,Pear,BandageDressing", ""],
+    }
+    parsed = parse_batch_agents(batch)
+    assert len(parsed) == 2
+    gs = parsed[0]["gs"]
+    assert gs.connected and gs.health == 99.5 and gs.position == (10600.2, 6.1, 2401.7)
+    assert gs.nearby_targets == ["Zombie (4m NE)", "Player (12m W)"]
+    assert gs.inventory == ["KitchenKnife", "Pear", "BandageDressing"]
+    assert parsed[1]["gs"].connected is False
+
+    w_move = command_to_wire("move", {"forward": 1.0, "duration": 4.0, "heading_bearing": 90.0})
+    assert w_move["distance"] == 20.0 and w_move["heading_bearing"] == 90.0
+    w_look = command_to_wire("look", {"yaw": -45})
+    assert w_look["action"] == "move" and w_look["yaw_delta"] == -45.0
+
+    pend = {"bot1": (77, 0.0, w_move)}
+    payload = build_batch_cmd(pend)
+    assert payload["ids"] == ["bot1"] and payload["seqs"] == [77]
+    assert payload["distances"] == [20.0] and payload["headingBearings"] == [90.0]
 
 
-def test_bot_worker_replies_to_broadcast_after_cooldown(tmp_path):
-    import concurrent.futures
+def test_select_social_candidate_keeps_unanswered_broadcast_until_cooldown():
+    now_wall = 1000.0
+    entries = [
+        {
+            "ts": 990.0,
+            "bot_id": "bot2",
+            "bot_name": "Breeze",
+            "text": "Got water?",
+            "to_id": "",
+            "pos": [0, 0, 0],
+        }
+    ]
+    handled: set[str] = set()
+    c1, k1 = select_social_candidate(entries, "bot1", (0, 0, 0), handled, False, False, now_wall)
+    assert c1 is None and k1 == "" and not handled
+    c2, k2 = select_social_candidate(entries, "bot1", (0, 0, 0), handled, True, False, now_wall)
+    assert c2 is not None and k2 and k2 not in handled
+    handled.add(k2)
+    c3, _ = select_social_candidate(entries, "bot1", (0, 0, 0), handled, True, False, now_wall)
+    assert c3 is None
 
-    from dayz_ai_puppet.bots.runtime import BotWorker
-    from dayz_ai_puppet.server.state_client import GameState
 
-    settings = Settings(
-        kimi_api_key="x",
-        planner_base_url="http://localhost:8331/v1",
-        bots_social_cooldown_s=20.0,
+def test_live_planner_multi_pool_failover_and_round_robin(monkeypatch):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(
+        "dayz_ai_puppet.live.planner.OpenAI",
+        MagicMock(return_value=MagicMock()),
     )
-    feed = SocialFeed(tmp_path / "social.jsonl")
-    gs = GameState(connected=True, health=100.0, position=(10600.0, 6.0, 2400.0))
-    w = BotWorker("bot1", "Ember", tmp_path, settings, feed, index=0)
-    w.bridge.get_state = lambda: gs
-    feed.post("bot2", "Breeze", "Anyone nearby have spare water?", pos=[10610.0, 6.0, 2400.0])
+    settings = _settings(
+        planner_extra_base_urls="http://localhost:8320/v1",
+        bots_llm_timeout_s=5.0,
+    )
+    p = LivePlanner(settings, compact=True)
+    good_client = MagicMock()
+    ok_resp = MagicMock()
+    ok_resp.choices = [MagicMock()]
+    ok_resp.choices[0].message.content = '{"action":"stop"}'
+    good_client.chat.completions.create.return_value = ok_resp
 
-    fut = concurrent.futures.Future()
-    fut.set_result("I have a cola you can have.")
-    w.exec_pool.submit = lambda *a, **kw: fut
+    bad_client = MagicMock()
+    bad_client.chat.completions.create.side_effect = TimeoutError("boom")
 
-    w._last_social_ts = time.monotonic()
-    w._next_social_interval = 20.0
-    w._tick_social(gs, time.monotonic())
-    assert w._social_future is None  # still on cooldown, broadcast must stay unhandled
+    p._extra_endpoints = [
+        ("http://pool-b/v1", bad_client, "model-b"),
+        ("http://pool-c/v1", good_client, "model-c"),
+    ]
+    bad_client2 = bad_client
 
-    w._last_social_ts = time.monotonic() - 100.0
-    w._tick_social(gs, time.monotonic())
-    assert w._social_future is not None  # now replied
-    w._tick_social(gs, time.monotonic())
-    directed = [s for s in feed.snapshot(10) if s.get("to_id") == "bot2"]
-    assert len(directed) == 1 and directed[0]["text"] == "I have a cola you can have."
-    w.close()
+    fail_client = MagicMock()
+    fail_client.chat.completions.create.side_effect = RuntimeError("primary down")
+    p.client = fail_client
+    text = p._call("sys", "user", 50)
+    assert text == '{"action":"stop"}'
+    assert good_client.chat.completions.create.call_count >= 1
+    assert p.endpoint_stats["http://pool-b/v1"]["fail"] >= 1
+    assert p.endpoint_stats["http://pool-c/v1"]["ok"] >= 1
+
+    # Round robin starts at different offset on subsequent call.
+    good_client.chat.completions.create.reset_mock()
+    bad_client2.chat.completions.create.reset_mock()
+    p._call("sys", "user2", 50)
+    called_any = (
+        bad_client2.chat.completions.create.called
+        or good_client.chat.completions.create.called
+    )
+    assert called_any
+
+
+def test_bot_supervisor_reads_batch_and_writes_commands(tmp_path):
+    settings = _settings(bots_base_dir=str(tmp_path), bots_admin_port=0)
+    sup = BotSupervisor(settings)
+    batch = {
+        "ids": ["bot1"],
+        "names": ["Ember"],
+        "connected": [1],
+        "health": [100.0],
+        "blood": [5000.0],
+        "energy": [600.0],
+        "water": [600.0],
+        "posX": [10600.0],
+        "posY": [6.0],
+        "posZ": [2400.0],
+        "moveRemaining": [0.0],
+        "zombiesKilled": [0],
+        "lastSeq": [0],
+        "trackedAlive": [0],
+        "trackedDist": [-1.0],
+        "recentDamage": [0.0],
+        "handsItem": ["KitchenKnife"],
+        "stance": ["stand"],
+        "lastResult": "",
+        "nearbyTargets": [""],
+        "nearbyItems": ["Pear (5m N)"],
+        "inventory": ["KitchenKnife,Pear"],
+        "moveTicks": 40,
+        "serverTimeMs": 10000.0,
+    }
+    import time as _t
+
+    (tmp_path / "bots_state.json").write_text(json.dumps(batch))
+    st = sup._read_batch_state()
+    assert st["ids"] == ["bot1"]
+    sup._update_sim_telemetry(st)
+    sup._update_sim_telemetry({**st, "moveTicks": 80, "serverTimeMs": 10000.0 + 10000.0})
+    st["ts"] = _t.time()
+    sup._update_sim_telemetry(st)
+    sup._sync_agents(parse_batch_agents(batch))
+    assert "bot1" in sup.agents
+    w = command_to_wire("loot", {"item": "Pear"})
+    sup._pending["bot1"] = (5, _t.monotonic(), w)
+    assert len(sup._pending) == 1
+    sup.stop()

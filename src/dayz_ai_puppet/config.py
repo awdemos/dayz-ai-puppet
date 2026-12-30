@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     server_state_max_age_s: float = 15.0
     live_tick_s: float = 1.5
     planner_min_interval_s: float = 5.0
+    planner_extra_base_urls: str = ""
     voice_enabled: bool = True
     voice_ptt_code: int = 24
     voice_ptt_key: str = "o"
@@ -89,6 +90,11 @@ class Settings(BaseSettings):
     )
     bots_social_cooldown_s: float = 28.0
     bots_llm_min_interval_s: float = 12.0
+    bots_llm_workers: int = 12
+    bots_social_rate_per_s: float = 1.2
+    bots_social_max_inflight: int = 6
+    bots_llm_timeout_s: float = 25.0
+    bots_loop_s: float = 1.0
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"
