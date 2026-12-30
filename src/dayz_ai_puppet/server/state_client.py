@@ -79,11 +79,13 @@ class ServerStateClient:
         fallback_file: str = "",
         timeout: float = 5.0,
         max_retries: int = 3,
+        max_age_s: float = 0.0,
     ) -> None:
         self.url = url
         self.fallback_file = fallback_file
         self.timeout = timeout
         self.max_retries = max_retries
+        self.max_age_s = max_age_s
         self._client = httpx.Client(timeout=timeout)
 
     def get_state(self) -> GameState:
@@ -153,6 +155,15 @@ class ServerStateClient:
             log.warning("fallback file not found: %s", path)
             return GameState()
         try:
+            if self.max_age_s > 0:
+                age = time.time() - path.stat().st_mtime
+                if age > self.max_age_s:
+                    log.warning(
+                        "state file %.1fs old (> %.1fs), treating as disconnected",
+                        age,
+                        self.max_age_s,
+                    )
+                    return GameState(connected=False)
             data = json.loads(path.read_text(encoding="utf-8"))
             return self._parse_state(data)
         except Exception as exc:

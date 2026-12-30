@@ -16,6 +16,7 @@ src/dayz_ai_puppet/
   __main__.py          CLI entry point (signal handling, arg parsing)
   config.py            pydantic-settings environment config
   loop.py              Main see-think-act loop
+  curriculum.py        Curriculum goal engine (progress counters, auto-advance, terminal stop)
   agent/
     actions.py         Action dataclasses and JSON parsing
     kimi.py            Kimi 2.6 Vision API client (OpenAI SDK)
@@ -65,6 +66,7 @@ ruff format src tests
 - Agent goal and prompt: set `AGENT_GOAL` and `AGENT_EXTRA_PROMPT`, or point `AGENT_GOAL_FILE` at a JSON file `{"goal": "...", "prompt": "..."}` (or plain-text goal) for live hot-reload on every tick. In bridge mode the LLM's own `move`/`look`/`run`/`stop` decisions are executed (look `yaw` is in degrees). Set `NAV_TARGET_NAME` (for example `Tisy Military Base`) to add target bearing, distance, and heading error telemetry to prompts.
 - Text planner: setting `PLANNER_BASE_URL` (for example Mac Studio `http://192.168.2.9:8331/v1` with `ThinkingCap-Qwen4-35B-A3B-Q4_K_M`) uses a text-only planner on ticks without a screenshot (telemetry from `state.json`, thinking disabled via `chat_template_kwargs.enable_thinking=false`). `VISION_EVERY_N_TICKS=0` uses Mac Studio on every tick; set `>0` to run cloud vision every Nth tick.
 - Reflexes run before the LLM call: prone when shot, melee infected within `REFLEX_MELEE_RANGE`, heal below `REFLEX_LOW_HEALTH_THRESHOLD`.
+- Curriculum mode: set `CURRICULUM_ENABLED=true` with optional `CURRICULUM_FILE` (JSON list or `{"stages": [...]}`). Stages have `id`, `kind` (`equip_weapon`, `kill_zombies`, `reach_point`, `vitals_min`, `survive_time`), `goal`, `prompt`, and kind fields (`target_count` + `spawn_zombie` for kill stages, `x`/`z`/`radius` for checkpoints, `min_water`/`min_energy`, `duration_s`). Engine baselines `zombies_killed` per stage, emits `spawn_zombie` with a 20s cooldown when needed, sidesteps after repeated water/steep `blocked` results, records `record_success("curriculum", ...)` lessons on stage completion, skips LLM calls on command-only ticks, and sends `stop` plus exits cleanly when all stages complete if `CURRICULUM_STOP_ON_COMPLETE=true`. `SERVER_STATE_MAX_AGE_S` (default 15) treats stale `state.json` files as disconnected. Dead puppets (`health <= 0`) never call the LLM and only record death once per death.
 
 ## Gotchas
 

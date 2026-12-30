@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     agent_goal_file: str = ""
     bridge_coach_enabled: bool = True
     decision_log_file: str = ""
+    curriculum_enabled: bool = False
+    curriculum_file: str = ""
+    curriculum_stop_on_complete: bool = True
+    server_state_max_age_s: float = 15.0
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"
