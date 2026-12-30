@@ -188,3 +188,76 @@ def test_window_id_lookup_and_xgetimage_capture():
         assert out.size == (640, 360)
         assert mock_mss.mss.call_count == 0
         assert vis.last_capture_blank is False
+
+
+class TestX11FocusSelection:
+    def test_focus_window_prefers_exact_non_launcher_title(self, monkeypatch):
+        import subprocess as sp
+
+        from dayz_ai_puppet.input.controller import _X11Driver
+
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[1] == "search":
+                return sp.CompletedProcess(cmd, 0, stdout="111\n222\n", stderr="")
+            if cmd[1] == "getwindowname":
+                return sp.CompletedProcess(
+                    cmd, 0, stdout=("DayZ Launcher" if cmd[-1] == "111" else "DayZ"), stderr=""
+                )
+            return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(
+            "dayz_ai_puppet.input.controller._find_xdotool", lambda: "/usr/bin/xdotool"
+        )
+        monkeypatch.setattr("dayz_ai_puppet.input.controller.subprocess.run", fake_run)
+        drv = _X11Driver(display=":1")
+        assert drv.focus_window("DayZ") is True
+        focus_calls = [c for c in calls if c[1] in ("windowfocus", "windowactivate")]
+        assert focus_calls and all(c[-1] == "222" for c in focus_calls)
+
+
+class TestUInputDriver:
+    def test_auto_uses_uinput_when_device_writable(self, monkeypatch):
+        import dayz_ai_puppet.input.controller as ctrl
+
+        monkeypatch.setattr(ctrl, "pydirectinput", None)
+        monkeypatch.setattr(ctrl, "_uinput_available", lambda: True)
+        created = ctrl._UInputDriver(display=":1")
+        monkeypatch.setattr(ctrl, "_UInputDriver", lambda display="": created)
+        inp = DayZInput(backend="auto")
+        assert inp._driver is created
+
+    def test_uinput_emits_evdev_frames_and_closes(self, monkeypatch):
+        import dayz_ai_puppet.input.controller as ctrl
+
+        ioctls = []
+        writes = []
+        monkeypatch.setattr(ctrl.os, "open", lambda *a: 42)
+        monkeypatch.setattr(ctrl.fcntl, "ioctl", lambda fd, req, arg=0: ioctls.append(req))
+        monkeypatch.setattr(ctrl.os, "write", lambda fd, data: writes.append(data) or len(data))
+        closed = []
+        monkeypatch.setattr(ctrl.os, "close", lambda fd: closed.append(fd))
+        monkeypatch.setattr(ctrl.time, "sleep", lambda s: None)
+
+        drv = ctrl._UInputDriver(display=":1")
+        drv.key_down("w")
+        drv.key_up("w")
+        drv.mouse_down("left")
+        drv.mouse_up("left")
+        drv.relative_move(15, -5)
+
+        assert all(len(w) == 24 for w in writes)
+        import struct
+
+        parsed = [struct.unpack("<qqHHi", w) for w in writes]
+        # Each action emits its evdev event followed by SYN_REPORT.
+        types_codes = [(p[2], p[3], p[4]) for p in parsed]
+        assert (1, 17, 1) in types_codes
+        assert (1, 17, 0) in types_codes
+        assert (1, 0x110, 1) in types_codes
+        assert (2, 0, 15) in types_codes and (2, 1, -5) in types_codes
+        assert types_codes[-1] == (0, 0, 0)
+        drv.close()
+        assert closed == [42]

@@ -49,6 +49,8 @@ class DayZAILoop:
 
     def run(self) -> None:
         self._running = True
+        if self.input_ctrl.focus_puppet_window():
+            log.info("Focused puppet window %r", self.settings.window_name)
         log.info("DayZ AI Puppet loop started (tick=%.1fs)", self.settings.tick_rate)
         while self._running:
             try:
@@ -91,6 +93,12 @@ class DayZAILoop:
             lessons = [lesson.summary for lesson in relevant]
 
         actions = self.agent.decide(screenshot_b64, state_dict, lessons)
+        log.info(
+            "LLM actions=%s pos=%s hp=%.1f",
+            [(a.type.value, a.params) for a in actions],
+            game_state_obj.position,
+            game_state_obj.health,
+        )
 
         for action in actions:
             self._execute_action(action)
@@ -107,6 +115,9 @@ class DayZAILoop:
     def shutdown(self) -> None:
         self._running = False
         self.input_ctrl.emergency_stop()
+        driver = getattr(self.input_ctrl, "_driver", None)
+        if driver is not None and hasattr(driver, "close"):
+            driver.close()
         self.server.close()
         log.info("DayZ AI Puppet stopped")
 
@@ -115,10 +126,11 @@ class DayZAILoop:
         p = action.params
 
         if atype == ActionType.MOVE:
+            duration = max(0.1, min(3.0, float(p.get("duration", 1.0))))
             self.input_ctrl.move_axis(
                 forward=p.get("forward", 0),
                 right=p.get("right", 0),
-                duration=p.get("duration", 1.0),
+                duration=duration,
             )
         elif atype == ActionType.LOOK:
             self.input_ctrl.look(
