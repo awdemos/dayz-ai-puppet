@@ -456,3 +456,15 @@ def test_poll_frost_bridge_ingests_new_voice_lines_once(tmp_path, monkeypatch):
 def test_drop_trade_gift_wire():
     w = command_to_wire("drop_trade_gift", {"item": "Pear"})
     assert w["action"] == "drop_trade_gift" and w["param"] == "Pear"
+
+
+def test_human_trade_falls_back_to_supply_parcel_when_inventory_empty():
+    from dayz_ai_puppet.bots.negotiation import RelationshipBook, evaluate_negotiation
+
+    book = RelationshipBook()
+    r = evaluate_negotiation(
+        book, "human_1", "Survivor", "got any water to trade?", [], 100.0, is_human=True
+    )
+    assert r["decision"] == "accept_trade" and r["trade_item"] == "SodaCan_Cola"
+    r2 = evaluate_negotiation(book, "human_2", "Sam", "got any bandages?", [], 100.0, is_human=True)
+    assert r2["trade_item"] == "BandageDressing"
