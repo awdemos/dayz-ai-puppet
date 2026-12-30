@@ -582,3 +582,61 @@ class TestBridgeCoachAndBearing:
         assert data["action"] == "move"
         assert data["heading_bearing"] == 290.0
         assert data["distance"] == 20.0
+
+
+class TestLookThrottleAndAuditLog:
+    def test_consecutive_looks_throttled_to_move(self, tmp_path):
+        import time as _t
+
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        cmd_file = tmp_path / "command.json"
+        settings = Settings(server_command_file=str(cmd_file), kimi_api_key="x")
+        with patch("dayz_ai_puppet.loop.DayZAgent"):
+            loop = DayZAILoop(settings)
+        loop.nav_target = loop.navigator.find_landmark("Tisy Military Base")
+        loop._target_bearing_deg = 285.0
+
+        loop._execute_action(Action(type=ActionType.LOOK, params={"yaw": 45}))
+        d1 = json.loads(cmd_file.read_text())
+        assert d1["yaw_delta"] == 45.0
+
+        loop._execute_action(Action(type=ActionType.LOOK, params={"yaw": -90}))
+        d2 = json.loads(cmd_file.read_text())
+        assert d2["distance"] == 12.0 and d2["yaw_delta"] == 0.0
+        assert d2["heading_bearing"] == 285.0
+        _t.time()
+
+        # After a MOVE, look allowed again after cooldown
+        loop._last_look_cmd_time = _t.monotonic() - 10.0
+        loop._execute_action(Action(type=ActionType.MOVE, params={"forward": 1, "duration": 2}))
+        loop._execute_action(Action(type=ActionType.LOOK, params={"yaw": 30}))
+        assert json.loads(cmd_file.read_text())["yaw_delta"] == 30.0
+
+    def test_jsonl_audit_log_written(self, tmp_path):
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        audit = tmp_path / "logs" / "audit.jsonl"
+        settings = Settings(
+            server_command_file=str(tmp_path / "command.json"),
+            decision_log_file=str(audit),
+            agent_goal="Learn survival skills",
+            kimi_api_key="x",
+        )
+        with patch("dayz_ai_puppet.loop.DayZAgent"):
+            loop = DayZAILoop(settings)
+        loop._execute_action(Action(type=ActionType.EQUIP, params={"item": "KitchenKnife"}))
+        loop._write_audit_record(
+            "Learn survival skills",
+            GameState(
+                health=95, energy=400, stance="crouch", last_action_result="equipped KitchenKnife"
+            ),
+            [Action(type=ActionType.EQUIP, params={"item": "KitchenKnife"})],
+            True,
+        )
+        lines = audit.read_text().strip().splitlines()
+        assert len(lines) == 1
+        rec = json.loads(lines[0])
+        assert rec["goal"] == "Learn survival skills"
+        assert rec["stance"] == "crouch"
+        assert rec["coach_or_bridge"]["action"] == "equip"
