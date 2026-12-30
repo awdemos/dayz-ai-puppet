@@ -92,7 +92,8 @@ class TestVisionWindowAndBlank:
 
     def test_window_region_used_in_capture(self):
         vis = DayZVision(width=640, height=360, window_name="DayZ")
-        vis._window_rect = lambda: {"left": 10, "top": 20, "width": 1280, "height": 720}
+        vis._window_id = lambda: 555
+        vis._grab_xgetimage = lambda wid: None
         mock_sct = MagicMock()
         shot = MagicMock(size=(1280, 720), bgra=b"\x00" * (1280 * 720 * 4))
         mock_sct.grab.return_value = shot
@@ -176,3 +177,15 @@ class TestLoopGuards:
 
 def test_find_xdotool_callable():
     assert _find_xdotool() is None or isinstance(_find_xdotool(), str)
+
+
+def test_window_id_lookup_and_xgetimage_capture():
+    vis = DayZVision(width=640, height=360, window_name="DayZ")
+    fake_img = Image.new("RGB", (1280, 720), (80, 110, 60))
+    with patch.object(DayZVision, "_window_id", return_value=987), \
+         patch.object(DayZVision, "_grab_xgetimage", return_value=fake_img), \
+         patch("dayz_ai_puppet.vision.capture.mss") as mock_mss:
+        out = vis.capture()
+        assert out.size == (640, 360)
+        assert mock_mss.mss.call_count == 0
+        assert vis.last_capture_blank is False

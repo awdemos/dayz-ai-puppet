@@ -42,6 +42,43 @@ def parse_xdotool_geometry(text: str) -> dict[str, int] | None:
     }
 
 
+_X11_STRUCTS: dict[str, Any] = {}
+
+
+def _x11_libs() -> tuple[Any, Any]:
+    import ctypes
+
+    x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+
+    class XImage(ctypes.Structure):
+        _fields_ = [
+            ("width", ctypes.c_int), ("height", ctypes.c_int),
+            ("xoffset", ctypes.c_int), ("format", ctypes.c_int),
+            ("data", ctypes.c_void_p), ("byte_order", ctypes.c_int),
+            ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int),
+            ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int),
+            ("bytes_per_line", ctypes.c_int), ("bits_per_pixel", ctypes.c_int),
+            ("red_mask", ctypes.c_ulong), ("green_mask", ctypes.c_ulong),
+            ("blue_mask", ctypes.c_ulong), ("obdata", ctypes.c_void_p),
+        ]
+
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XGetImage.restype = ctypes.POINTER(XImage)
+    x11.XGetImage.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+        ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int,
+    ]
+    x11.XDestroyImage.argtypes = [ctypes.POINTER(XImage)]
+    x11.XGetGeometry.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+        ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+    ]
+    return x11, XImage
+
+
 class DayZVision:
     def __init__(
         self,
@@ -59,8 +96,9 @@ class DayZVision:
         self.display = display or os.environ.get("DISPLAY", ":1")
         self.window_name = window_name
         self.last_capture_blank = False
+        self._cached_win_id: int | None = None
 
-    def _window_rect(self) -> dict[str, int] | None:
+    def _window_id(self) -> int | None:
         if not self.window_name:
             return None
         tool = _find_xdotool()
@@ -72,16 +110,90 @@ class DayZVision:
                 [tool, "search", "--onlyvisible", "--name", self.window_name],
                 capture_output=True, text=True, timeout=5, env=env,
             )
-            ids = [s for s in search.stdout.split() if s.isdigit()]
+            ids = [int(s) for s in search.stdout.split() if s.isdigit()]
             if not ids:
                 return None
+            chosen = ids[-1]
+            if len(ids) > 1:
+                for wid in ids:
+                    nm = subprocess.run(
+                        [tool, "getwindowname", str(wid)],
+                        capture_output=True, text=True, timeout=5, env=env,
+                    ).stdout.strip()
+                    if nm == self.window_name:
+                        chosen = wid
+                        break
+                    if "launcher" in nm.lower() and wid == chosen:
+                        others = [x for x in ids if x != wid]
+                        if others:
+                            chosen = others[-1]
+            return chosen
+        except Exception as exc:
+            log.debug("window id lookup failed: %s", exc)
+            return None
+
+    def _window_rect(self) -> dict[str, int] | None:
+        wid = self._window_id()
+        if wid is None:
+            return None
+        tool = _find_xdotool()
+        assert tool is not None
+        env = dict(os.environ, DISPLAY=self.display)
+        try:
             geo = subprocess.run(
-                [tool, "getwindowgeometry", "--shell", ids[-1]],
+                [tool, "getwindowgeometry", "--shell", str(wid)],
                 capture_output=True, text=True, timeout=5, env=env,
             )
             return parse_xdotool_geometry(geo.stdout)
+        except Exception:
+            return None
+
+    def _grab_xgetimage(self, win_id: int) -> Image.Image | None:
+        import ctypes
+
+        try:
+            x11, ximg_cls = _x11_libs()
+            d = x11.XOpenDisplay(self.display.encode("utf-8"))
+            if not d:
+                return None
+            root_r = ctypes.c_ulong()
+            x = ctypes.c_int()
+            y = ctypes.c_int()
+            w = ctypes.c_uint()
+            h = ctypes.c_uint()
+            bw = ctypes.c_uint()
+            dep = ctypes.c_uint()
+            ok = x11.XGetGeometry(
+                ctypes.c_void_p(d), ctypes.c_ulong(win_id),
+                ctypes.byref(root_r), ctypes.byref(x), ctypes.byref(y),
+                ctypes.byref(w), ctypes.byref(h), ctypes.byref(bw), ctypes.byref(dep),
+            )
+            if not ok or w.value == 0 or h.value == 0:
+                return None
+            img_ptr = x11.XGetImage(
+                ctypes.c_void_p(d), ctypes.c_ulong(win_id), 0, 0,
+                w.value, h.value, 0xFFFFFFFF, 2,
+            )
+            if not img_ptr:
+                return None
+            try:
+                ptr = img_ptr.contents
+                raw = ctypes.string_at(ptr.data, ptr.bytes_per_line * ptr.height)
+                if ptr.bits_per_pixel == 32 and ptr.red_mask == 0xFF0000:
+                    im = Image.frombytes(
+                        "RGBA", (ptr.width, ptr.height), raw,
+                        "raw", "BGRA", ptr.bytes_per_line, 1,
+                    ).convert("RGB")
+                else:
+                    im = Image.frombytes(
+                        "RGB", (ptr.width, ptr.height), raw,
+                        "raw", "BGRX", ptr.bytes_per_line, 1,
+                    )
+                return im
+            finally:
+                x11.XDestroyImage(img_ptr)
         except Exception as exc:
-            log.debug("window rect lookup failed: %s", exc)
+            log.debug("XGetImage capture failed: %s", exc)
             return None
 
     @staticmethod
@@ -96,15 +208,20 @@ class DayZVision:
             return False
 
     def capture(self) -> Image.Image:
-        region = self._window_rect()
-        if region is not None:
-            mon: dict[str, int] = region
-        else:
-            mon = {"top": 0, "left": 0, "width": 0, "height": 0}
+        wid = self._window_id()
+        if wid is not None:
+            ximg = self._grab_xgetimage(wid)
+            if ximg is not None and not self.image_is_black(ximg):
+                self.last_capture_blank = False
+                if ximg.size != (self.width, self.height):
+                    ximg = ximg.resize(
+                        (self.width, self.height), Image.Resampling.LANCZOS
+                    )
+                return ximg
 
+        self._cached_win_id = None
         with mss.mss() as sct:
-            if region is None:
-                mon = sct.monitors[self.monitor]
+            mon = sct.monitors[self.monitor]
             shot = sct.grab(mon)
             img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         self.last_capture_blank = self.image_is_black(img)
