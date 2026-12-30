@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     nav_target_name: str = ""
     nav_target_x: float = 0.0
     nav_target_z: float = 0.0
+    agent_goal: str = ""
+    agent_extra_prompt: str = ""
+    agent_goal_file: str = ""
 
     # ── Memory & Learning ─────────────────────────────────────────────
     memory_path: str = "data/experience_memory.json"

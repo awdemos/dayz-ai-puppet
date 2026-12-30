@@ -281,15 +281,15 @@ class TestServerCommandBridge:
         data1 = json.loads(cmd_file.read_text())
         assert 1 <= data1["seq"] < 2147483647
         assert data1["action"] == "move"
-        assert data1["distance"] == 7.0  # 1.0 * 2.0s * 3.5 m/s
+        assert data1["distance"] == 10.0  # 1.0 * 2.0s * 5.0 m/s
         assert data1["right"] == 0.0
         assert data1["yaw_delta"] == 0.0
 
-        loop._execute_action(Action(type=ActionType.LOOK, params={"yaw": 200, "pitch": 0}))
+        loop._execute_action(Action(type=ActionType.LOOK, params={"yaw": 45, "pitch": 0}))
         data2 = json.loads(cmd_file.read_text())
         assert data2["seq"] > data1["seq"]
         assert data2["distance"] == 0.0
-        assert data2["yaw_delta"] == 50.0
+        assert data2["yaw_delta"] == 45.0
 
         loop._execute_action(Action(type=ActionType.STOP, params={}))
         data3 = json.loads(cmd_file.read_text())
@@ -381,28 +381,59 @@ class TestTisyNavigation:
         assert 280 < b < 320  # northwest bearing
         assert 13000 < dist < 14500
 
-    def test_nav_bridge_command_steers_to_target_and_avoids_water(self, tmp_path):
-        from dayz_ai_puppet.loop import DayZAILoop
-
+    def test_nav_heading_error_and_goal_hot_reload(self, tmp_path):
+        goal_file = tmp_path / "goal.json"
+        goal_file.write_text('{"goal": "Reach Tisy alive", "prompt": "Avoid water"}')
         settings = Settings(
             server_command_file=str(tmp_path / "cmd.json"),
             nav_target_name="Tisy Military Base",
+            agent_goal_file=str(goal_file),
             kimi_api_key="x",
         )
         with patch("dayz_ai_puppet.loop.DayZAgent"):
             loop = DayZAILoop(settings)
-        assert loop.nav_target is not None
-        # Facing east (bearing 90) while target is NW (~302) -> large positive heading error
+        goal, prompt = loop._current_goal_and_prompt()
+        assert goal == "Reach Tisy alive" and prompt == "Avoid water"
+
         st = GameState(
             position=(13318.0, 5.0, 7001.0), direction=(1.0, 0.0, 0.0), terrain_ahead_20=50.0
         )
         err = loop._heading_error_to_target(st)
         assert abs(err) > 50
-        dist, yaw = loop._nav_bridge_command(st)
-        assert abs(yaw) > 0 and dist > 0
 
-        st_water = GameState(
-            position=(13318.0, 3.0, 7001.0), direction=(1.0, 0.0, 0.0), terrain_ahead_20=0.2
+        # Hot-reload new goal content (write with newer mtime)
+        import os as _os
+        import time as _time
+        goal_file.write_text('{"goal": "Loot nearby town first", "prompt": "Sneak"}')
+        _os.utime(goal_file, (_time.time() + 5, _time.time() + 5))
+        goal2, prompt2 = loop._current_goal_and_prompt()
+        assert goal2 == "Loot nearby town first" and prompt2 == "Sneak"
+
+    def test_loop_executes_llm_action_via_bridge_even_with_nav_target(self, tmp_path):
+        import time as _time
+
+        cmd_file = tmp_path / "command.json"
+        st_file = tmp_path / "state.json"
+        st_file.write_text(json.dumps(GameState(position=(100, 5, 100)).to_dict()))
+        settings = Settings(
+            server_command_file=str(cmd_file),
+            server_state_file=str(st_file),
+            nav_target_name="Tisy Military Base",
+            agent_goal="Head to Tisy",
+            kimi_api_key="x",
+            input_backend="uinput",
+            reflex_enabled=False,
         )
-        d_w, y_w = loop._nav_bridge_command(st_water)
-        assert d_w <= 6.0 and abs(y_w) >= 60.0
+        settings.server_state_url = ""
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        with patch("dayz_ai_puppet.loop.DayZAgent") as mock_agent_cls:
+            inst = MagicMock()
+            inst.has_planner.return_value = True
+            inst.decide.return_value = [Action(type=ActionType.LOOK, params={"yaw": 60})]
+            mock_agent_cls.return_value = inst
+            loop = DayZAILoop(settings)
+            loop.tick()
+        data = json.loads(cmd_file.read_text())
+        assert data["yaw_delta"] == 60.0
+        _time.time()

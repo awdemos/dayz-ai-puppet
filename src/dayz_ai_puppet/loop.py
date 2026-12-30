@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,9 @@ class DayZAILoop:
         self._dead = False
         self._cmd_seq = 0
         self._tick_count = 0
+        self._last_pos: tuple[float, float, float] | None = None
+        self._goal_cache: tuple[str, str] = (settings.agent_goal, settings.agent_extra_prompt)
+        self._goal_cache_mtime: float = 0.0
         self.nav_target: Landmark | None = None
         if settings.nav_target_x != 0.0 or settings.nav_target_z != 0.0:
             self.nav_target = Landmark(
@@ -107,8 +111,28 @@ class DayZAILoop:
                 return
 
         state_dict = game_state_obj.to_dict()
+        moved = 0.0
+        if self._last_pos is not None:
+            moved = math.sqrt(
+                (game_state_obj.position[0] - self._last_pos[0]) ** 2
+                + (game_state_obj.position[2] - self._last_pos[2]) ** 2
+            )
+        self._last_pos = tuple(game_state_obj.position)
+        state_dict["moved_since_last_m"] = round(moved, 2)
+        state_dict["water_ahead"] = game_state_obj.terrain_ahead_20 < 1.2
+
+        goal, extra_prompt = self._current_goal_and_prompt()
+        state_dict["agent_goal"] = goal
+        state_dict["agent_prompt"] = extra_prompt
+
         if self.nav_target is not None:
             state_dict["nav_target_name"] = self.nav_target.name
+            state_dict["nav_bearing_deg"] = round(
+                self.navigator.bearing(
+                    game_state_obj.position, (self.nav_target.x, 0, self.nav_target.z)
+                ),
+                1,
+            )
             state_dict["nav_distance_m"] = round(
                 self.navigator.distance(
                     game_state_obj.position, (self.nav_target.x, 0, self.nav_target.z)
@@ -132,28 +156,16 @@ class DayZAILoop:
 
         actions = self.agent.decide(screenshot_b64, state_dict, lessons)
         log.info(
-            "LLM actions=%s pos=%s hp=%.1f",
+            "LLM actions=%s pos=%s hp=%.1f moved=%.1fm heading_err=%s",
             [(a.type.value, a.params) for a in actions],
             game_state_obj.position,
             game_state_obj.health,
+            moved,
+            state_dict.get("heading_error_deg"),
         )
 
-        if self.settings.server_command_file and self.nav_target is not None:
-            dist, yaw = self._nav_bridge_command(game_state_obj)
-            self._send_server_command("move", dist, 0.0, yaw)
-            log.info(
-                "NAV to %s: dist_to_target=%.0fm heading_err=%.1f cmd=(dist=%.1f, yaw=%.1f)",
-                self.nav_target.name,
-                self.navigator.distance(
-                    game_state_obj.position, (self.nav_target.x, 0, self.nav_target.z)
-                ),
-                self._heading_error_to_target(game_state_obj),
-                dist,
-                yaw,
-            )
-        else:
-            for action in actions:
-                self._execute_action(action)
+        for action in actions:
+            self._execute_action(action)
 
         if game_state_obj.health <= 0:
             # Record death only on the transition into death, not every tick
@@ -177,6 +189,27 @@ class DayZAILoop:
             driver.close()
         self.server.close()
         log.info("DayZ AI Puppet stopped")
+
+    def _current_goal_and_prompt(self) -> tuple[str, str]:
+        path = self.settings.agent_goal_file
+        if path and os.path.exists(path):
+            try:
+                mtime = os.path.getmtime(path)
+                if mtime != self._goal_cache_mtime:
+                    raw = Path(path).read_text(encoding="utf-8").strip()
+                    goal = self.settings.agent_goal
+                    prompt = self.settings.agent_extra_prompt
+                    if raw.startswith("{"):
+                        data = json.loads(raw)
+                        goal = data.get("goal", goal)
+                        prompt = data.get("prompt", prompt)
+                    elif raw:
+                        goal = raw
+                    self._goal_cache = (goal, prompt)
+                    self._goal_cache_mtime = mtime
+            except Exception as exc:
+                log.debug("agent goal file read failed: %s", exc)
+        return self._goal_cache
 
     def _heading_error_to_target(self, game_state_obj: Any) -> float:
         if self.nav_target is None:
@@ -224,7 +257,7 @@ class DayZAILoop:
                 self._send_server_command("stop")
                 self.input_ctrl.emergency_stop()
             elif atype == ActionType.LOOK:
-                yaw_deg = max(-180.0, min(180.0, float(p.get("yaw", 0)) * 0.25))
+                yaw_deg = max(-180.0, min(180.0, float(p.get("yaw", 0))))
                 self._send_server_command("move", 0.0, 0.0, yaw_deg)
             elif atype == ActionType.RUN:
                 fwd = float(p.get("forward", 1.0) or 1.0)
@@ -232,8 +265,8 @@ class DayZAILoop:
                     "move", fwd * 2.0 * 5.5, float(p.get("right", 0)) * 11.0, 0.0
                 )
             else:
-                duration = max(0.2, min(4.0, float(p.get("duration", 1.5))))
-                speed = 3.5
+                duration = max(0.2, min(6.0, float(p.get("duration", 2.0))))
+                speed = 5.0
                 self._send_server_command(
                     "move",
                     float(p.get("forward", 0)) * duration * speed,
