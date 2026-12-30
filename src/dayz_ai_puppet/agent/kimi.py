@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 from openai import OpenAI
@@ -51,25 +52,43 @@ class DayZAgent:
     ) -> list[Action]:
         messages = self._build_messages(screenshot_b64, game_state, lessons)
 
+        self._refresh_token()
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": self.settings.kimi_max_tokens,
+        }
+        if self.settings.kimi_temperature is not None:
+            kwargs["temperature"] = self.settings.kimi_temperature
+
         for attempt in range(3):
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    max_tokens=512,
-                    temperature=0.3,
-                )
+                response = self.client.chat.completions.create(**kwargs)
                 text = response.choices[0].message.content or ""
                 actions = self._parse_response(text)
                 self.short_term_memory.append({"role": "assistant", "content": text})
                 return actions
             except Exception as exc:
                 log.warning("API call attempt %d failed: %s", attempt + 1, exc)
+                if getattr(exc, "status_code", None) == 401:
+                    self._refresh_token()
                 if attempt < 2:
                     time.sleep(2 ** attempt)
 
         log.error("all API attempts failed, returning STOP")
         return [Action(type=ActionType.STOP)]
+
+    def _refresh_token(self) -> None:
+        path = self.settings.kimi_token_file
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            token = data.get("access_token") or ""
+            if token:
+                self.client.api_key = token
+        except Exception as exc:
+            log.debug("token file refresh skipped: %s", exc)
 
     def _build_messages(
         self,

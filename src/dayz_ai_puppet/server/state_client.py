@@ -31,9 +31,11 @@ class GameState:
     max_health: float = 100.0
     time_of_day: str = ""
     temperature: float = 36.0
+    connected: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "connected": self.connected,
             "health": self.health,
             "blood": self.blood,
             "energy": self.energy,
@@ -67,6 +69,11 @@ class ServerStateClient:
         self._client = httpx.Client(timeout=timeout)
 
     def get_state(self) -> GameState:
+        if not self.url:
+            if self.fallback_file:
+                return self._read_file_state()
+            return GameState()
+
         for attempt in range(self.max_retries):
             try:
                 resp = self._client.get(self.url)
@@ -110,6 +117,7 @@ class ServerStateClient:
             max_health=float(data.get("max_health", 100)),
             time_of_day=data.get("time_of_day", ""),
             temperature=float(data.get("temperature", 36.0)),
+            connected=bool(data.get("connected", True)),
         )
 
     def _read_file_state(self) -> GameState:

@@ -27,8 +27,14 @@ class DayZAILoop:
             height=settings.capture_height,
             monitor=settings.capture_monitor,
             quality=settings.capture_quality,
+            display=settings.x_display,
+            window_name=settings.window_name,
         )
-        self.input_ctrl = DayZInput()
+        self.input_ctrl = DayZInput(
+            backend=settings.input_backend,
+            display=settings.x_display,
+            window_name=settings.window_name,
+        )
         self.agent = DayZAgent(settings)
         self.memory = ExperienceMemory(path=settings.memory_path)
         self.navigator = GPSNavigator()
@@ -60,8 +66,17 @@ class DayZAILoop:
     def tick(self) -> None:
         self._tick_start = time.monotonic()
 
-        screenshot_b64 = self.vision.capture_base64()
         game_state_obj = self.server.get_state()
+        if not getattr(game_state_obj, "connected", True):
+            self.input_ctrl.emergency_stop()
+            log.debug("no puppet client connected; skipping decision")
+            return
+
+        screenshot_b64 = self.vision.capture_base64()
+        if getattr(self.vision, "last_capture_blank", False) is True:
+            log.warning("captured frame is black; skipping LLM call")
+            return
+
         state_dict = game_state_obj.to_dict()
 
         if self.reflexes:
@@ -135,5 +150,5 @@ class DayZAILoop:
             cause="unknown",
             position=pos,
             screenshot_b64=screenshot_b64,
-            lesson_learned="Died here — avoid this area or approach differently",
+            lesson_learned="Died here - avoid this area or approach differently",
         )

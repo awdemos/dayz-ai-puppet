@@ -1,0 +1,178 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from PIL import Image
+
+from dayz_ai_puppet.agent.kimi import DayZAgent
+from dayz_ai_puppet.config import Settings
+from dayz_ai_puppet.input.controller import DayZInput, _find_xdotool
+from dayz_ai_puppet.loop import DayZAILoop
+from dayz_ai_puppet.server.state_client import GameState, ServerStateClient
+from dayz_ai_puppet.vision.capture import DayZVision, parse_xdotool_geometry
+
+
+class FakeX11Driver:
+    def __init__(self):
+        self.down = []
+        self.up = []
+        self.pressed = []
+        self.mouse = []
+        self.moves = []
+        self.focused = []
+
+    def key_down(self, k):
+        self.down.append(k)
+
+    def key_up(self, k):
+        self.up.append(k)
+
+    def press(self, k):
+        self.pressed.append(k)
+
+    def mouse_down(self, button="left"):
+        self.mouse.append(("down", button))
+
+    def mouse_up(self, button="left"):
+        self.mouse.append(("up", button))
+
+    def relative_move(self, dx, dy):
+        self.moves.append((dx, dy))
+
+    def focus_window(self, title):
+        self.focused.append(title)
+        return True
+
+
+class TestLinuxInputBackend:
+    def test_auto_selects_x11_when_no_pydirectinput(self):
+        with patch("dayz_ai_puppet.input.controller.pydirectinput", None):
+            inp = DayZInput(driver=FakeX11Driver())
+            assert inp._use_x11 is True
+
+    def test_x11_move_and_look_and_emergency_stop(self):
+        drv = FakeX11Driver()
+        inp = DayZInput(backend="x11", driver=drv)
+        inp.move_axis(forward=1, right=1, duration=0.0)
+        assert set(drv.down) == {"w", "d"}
+        assert set(drv.up) == {"w", "d"}
+        assert inp._active_keys == set()
+
+        inp.look(delta_x=15, delta_y=-8)
+        assert drv.moves[-1] == (15, -8)
+
+        inp.interact()
+        inp.shoot(duration=0.0)
+        assert "f" in drv.pressed
+        assert ("down", "left") in drv.mouse and ("up", "left") in drv.mouse
+
+        inp.run_start()
+        inp._active_keys.add("w")
+        inp.emergency_stop()
+        assert inp._active_keys == set()
+        assert "shift" in drv.up and "w" in drv.up
+        assert ("up", "left") in drv.mouse
+
+    def test_focus_delegates_to_driver(self):
+        drv = FakeX11Driver()
+        inp = DayZInput(backend="x11", driver=drv, window_name="DayZ")
+        assert inp.focus_puppet_window() is True
+        assert drv.focused == ["DayZ"]
+
+
+class TestVisionWindowAndBlank:
+    def test_parse_xdotool_geometry(self):
+        txt = "X=120\nY=45\nWIDTH=1280\nHEIGHT=720\nSCREEN=0\n"
+        assert parse_xdotool_geometry(txt) == {
+            "left": 120, "top": 45, "width": 1280, "height": 720,
+        }
+
+    def test_parse_bad_geometry_returns_none(self):
+        assert parse_xdotool_geometry("garbage") is None
+
+    def test_window_region_used_in_capture(self):
+        vis = DayZVision(width=640, height=360, window_name="DayZ")
+        vis._window_rect = lambda: {"left": 10, "top": 20, "width": 1280, "height": 720}
+        mock_sct = MagicMock()
+        shot = MagicMock(size=(1280, 720), bgra=b"\x00" * (1280 * 720 * 4))
+        mock_sct.grab.return_value = shot
+        real_img = Image.new("RGB", (1280, 720), (90, 120, 40))
+        with patch("dayz_ai_puppet.vision.capture.mss") as mock_mss:
+            mock_mss.mss.return_value.__enter__ = MagicMock(return_value=mock_sct)
+            mock_mss.mss.return_value.__exit__ = MagicMock(return_value=False)
+            with patch("dayz_ai_puppet.vision.capture.Image.frombytes", return_value=real_img):
+                out = vis.capture()
+        expected_rect = {"left": 10, "top": 20, "width": 1280, "height": 720}
+        assert mock_sct.grab.call_args[0][0] == expected_rect
+        assert out.size == (640, 360)
+        assert vis.last_capture_blank is False
+
+    def test_black_frame_flag(self):
+        vis = DayZVision()
+        assert vis.image_is_black(Image.new("RGB", (32, 32), (0, 0, 0))) is True
+        assert vis.image_is_black(Image.new("RGB", (32, 32), (10, 20, 30))) is False
+
+
+class TestAgentOAuthAndTemperature:
+    def test_temperature_omitted_by_default_and_token_refreshed(self, tmp_path):
+        tok_file = tmp_path / "creds.json"
+        tok_file.write_text(json.dumps({"access_token": "token-one"}))
+        with patch("dayz_ai_puppet.agent.kimi.OpenAI") as mock_openai_cls:
+            mock_client = MagicMock()
+            mock_openai_cls.return_value = mock_client
+            mock_client.chat.completions.create.return_value = SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"action":"stop"}'))]
+            )
+            s = Settings(kimi_api_key="initial", kimi_token_file=str(tok_file))
+            agent = DayZAgent(s)
+            agent.decide("data:image/jpeg;base64,abc")
+            assert mock_client.api_key == "token-one"
+            assert "temperature" not in mock_client.chat.completions.create.call_args.kwargs
+
+            tok_file.write_text(json.dumps({"access_token": "token-two"}))
+            s2 = Settings(
+                kimi_api_key="initial",
+                kimi_token_file=str(tok_file),
+                kimi_temperature=0.5,
+            )
+            agent2 = DayZAgent(s2)
+            agent2.decide("data:image/jpeg;base64,abc")
+            assert mock_client.api_key == "token-two"
+            assert mock_client.chat.completions.create.call_args.kwargs["temperature"] == 0.5
+
+
+class TestStateClientFileOnlyAndConnected:
+    def test_empty_url_skips_http(self, tmp_path):
+        sf = tmp_path / "state.json"
+        sf.write_text(json.dumps({"health": 77, "connected": True}))
+        client = ServerStateClient(url="", fallback_file=str(sf))
+        client._client.get = MagicMock(side_effect=AssertionError("http must not be called"))
+        gs = client.get_state()
+        assert gs.health == 77 and gs.connected is True
+        client.close()
+
+    def test_connected_false_parsed(self):
+        client = ServerStateClient(url="")
+        assert client._parse_state({"health": 0, "connected": False}).connected is False
+        client.close()
+
+
+class TestLoopGuards:
+    def test_disconnected_skips_decision_and_stops_input(self):
+        with patch("dayz_ai_puppet.loop.DayZVision"), \
+             patch("dayz_ai_puppet.loop.DayZInput"), \
+             patch("dayz_ai_puppet.loop.DayZAgent"), \
+             patch("dayz_ai_puppet.loop.ExperienceMemory"), \
+             patch("dayz_ai_puppet.loop.GPSNavigator"), \
+             patch("dayz_ai_puppet.loop.ServerStateClient"):
+            s = Settings(kimi_api_key="t", memory_path="/tmp/t_loop_m.json")
+            loop = DayZAILoop(s)
+        loop.server.get_state.return_value = GameState(connected=False, health=100)
+        loop.tick()
+        loop.input_ctrl.emergency_stop.assert_called_once()
+        loop.agent.decide.assert_not_called()
+        assert loop.vision.capture_base64.call_count == 0
+
+
+def test_find_xdotool_callable():
+    assert _find_xdotool() is None or isinstance(_find_xdotool(), str)
