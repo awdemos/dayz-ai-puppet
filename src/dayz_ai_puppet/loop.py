@@ -53,8 +53,10 @@ class DayZAILoop:
         self._cmd_seq = 0
         self._tick_count = 0
         self._last_pos: tuple[float, float, float] | None = None
+        self._target_bearing_deg: float = -1.0
         self._goal_cache: tuple[str, str] = (settings.agent_goal, settings.agent_extra_prompt)
         self._goal_cache_mtime: float = 0.0
+        self._coach_cooldowns: dict[str, float] = {}
         self.nav_target: Landmark | None = None
         if settings.nav_target_x != 0.0 or settings.nav_target_z != 0.0:
             self.nav_target = Landmark(
@@ -133,6 +135,9 @@ class DayZAILoop:
         state_dict["agent_prompt"] = extra_prompt
 
         if self.nav_target is not None:
+            self._target_bearing_deg = self.navigator.bearing(
+                game_state_obj.position, (self.nav_target.x, 0.0, self.nav_target.z)
+            )
             state_dict["nav_target_name"] = self.nav_target.name
             state_dict["nav_bearing_deg"] = round(
                 self.navigator.bearing(
@@ -171,8 +176,11 @@ class DayZAILoop:
             state_dict.get("heading_error_deg"),
         )
 
-        for action in actions:
-            self._execute_action(action)
+        if self.settings.server_command_file and self._run_bridge_coach(game_state_obj):
+            pass
+        else:
+            for action in actions:
+                self._execute_action(action)
 
         if game_state_obj.health <= 0:
             # Record death only on the transition into death, not every tick
@@ -243,6 +251,78 @@ class DayZAILoop:
             return 15.0, yaw
         return 40.0, err
 
+    _FOOD_CLASSES = {
+        "Pear", "Apple", "Banana", "Orange", "Tomato", "Potato", "BellPepper", "PleurotusMushroom",
+        "BakedBeansCan", "PeachesCan", "SpaghettiCan", "Lunchmeat", "SardinesCan", "TunaCan",
+        "CannedPork", "Crackers", "ChocolateBar", "Rice",
+    }
+    _DRINK_CLASSES = {
+        "SodaCan_Cola", "SodaCan_Pipsi", "SodaCan_Spite", "SodaCan_Kvass",
+        "WaterBottle", "Canteen", "BottleVodka",
+    }
+    _MED_CLASSES = {
+        "BandageDressing", "Bandage", "FirstAidKit", "EmergencyDressing", "Painkillers",
+    }
+    _WEAPON_CLASSES = {
+        "KitchenKnife", "HuntingKnife", "CombatKnife", "Machete", "FirefighterAxe",
+        "Crowbar", "Bat_Base", "NailedBaseballBat", "LugWrench", "Shovel", "Pickaxe",
+    }
+
+    def _coach_due(self, name: str, cooldown: float) -> bool:
+        now = time.monotonic()
+        if now - self._coach_cooldowns.get(name, 0.0) < cooldown:
+            return False
+        self._coach_cooldowns[name] = now
+        return True
+
+    def _run_bridge_coach(self, gs: Any) -> bool:
+        """Critical survival reflexes in bridge mode. Returns True if a reflex action ran."""
+        if not self.settings.bridge_coach_enabled:
+            return False
+        inv = set(gs.inventory)
+        # 1. Self-defense against close zombies
+        for e in gs.nearby_entities:
+            if str(e.get("type", "")).lower() == "zombie":
+                dist = float(e.get("distance", 999.0))
+                if dist <= 3.2 and self._coach_due("attack", 3.5):
+                    if gs.stance != "stand":
+                        self._send_server_command("stance", param="stand")
+                    hands = (gs.hands_item or "").lower()
+                    has_gun = any(
+                        tok in hands for tok in ("m4a1", "ak", "rifle", "m16", "shotgun")
+                    )
+                    self._send_server_command("shoot" if has_gun and dist > 2.0 else "attack")
+                    log.info("Coach reflex: attack zombie at %.1fm", dist)
+                    return True
+        # 2. Hunger and thirst
+        if gs.energy < 320.0 and (inv & self._FOOD_CLASSES) and self._coach_due("eat", 12.0):
+            self._send_server_command("eat")
+            log.info("Coach reflex: eat food (energy=%.0f)", gs.energy)
+            return True
+        if gs.water < 320.0 and (inv & self._DRINK_CLASSES) and self._coach_due("drink", 12.0):
+            self._send_server_command("drink")
+            log.info("Coach reflex: drink (water=%.0f)", gs.water)
+            return True
+        # 3. Heal bleeding or low health
+        if (
+            (gs.bleeding or gs.health < 65.0)
+            and (inv & self._MED_CLASSES)
+            and self._coach_due("heal", 10.0)
+        ):
+            self._send_server_command("heal")
+            log.info("Coach reflex: heal (hp=%.1f bleed=%s)", gs.health, gs.bleeding)
+            return True
+        # 4. Equip a weapon if hands empty and weapon owned
+        has_weapon_inv = bool(inv & self._WEAPON_CLASSES) or any(
+            tok in x.lower() for x in inv for tok in ("rifle", "m4", "ak")
+        )
+        hands_empty_or_food = not gs.hands_item or gs.hands_item in self._FOOD_CLASSES
+        if has_weapon_inv and hands_empty_or_food and self._coach_due("equip", 20.0):
+            self._send_server_command("equip")
+            log.info("Coach reflex: equip weapon from inventory")
+            return True
+        return False
+
     def _send_server_command(
         self,
         action_name: str,
@@ -250,6 +330,7 @@ class DayZAILoop:
         right: float = 0.0,
         yaw_delta: float = 0.0,
         param: str = "",
+        heading_bearing: float = -1.0,
     ) -> None:
         self._cmd_seq = (self._cmd_seq % 2000000000) + 1
         payload = {
@@ -259,6 +340,7 @@ class DayZAILoop:
             "right": round(float(right), 3),
             "yaw_delta": round(float(yaw_delta), 3),
             "param": param,
+            "heading_bearing": round(float(heading_bearing), 3),
         }
         path = Path(self.settings.server_command_file)
         tmp = path.with_suffix(path.suffix + ".tmp")
@@ -326,11 +408,16 @@ class DayZAILoop:
             else:
                 duration = max(0.2, min(6.0, float(p.get("duration", 2.0))))
                 speed = 5.0
+                hb = -1.0
+                if self.nav_target is not None and float(p.get("forward", 0)) >= 0.0:
+                    hb = self._target_bearing_deg
                 self._send_server_command(
                     "move",
                     float(p.get("forward", 0)) * duration * speed,
                     float(p.get("right", 0)) * duration * speed,
                     0.0,
+                    "",
+                    hb,
                 )
             return
 

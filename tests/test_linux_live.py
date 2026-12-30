@@ -534,3 +534,51 @@ class TestFullPlayBridgeMapping:
         assert st.stance == "crouch"
         assert st.last_action_result == "looted KitchenKnife"
         assert st.to_dict()["last_action_result"] == "looted KitchenKnife"
+
+
+class TestBridgeCoachAndBearing:
+    def _make_loop(self, tmp_path):
+        cmd_file = tmp_path / "command.json"
+        settings = Settings(
+            server_command_file=str(cmd_file), kimi_api_key="x", input_backend="uinput"
+        )
+        with patch("dayz_ai_puppet.loop.DayZAgent"):
+            loop = DayZAILoop(settings)
+        return loop, cmd_file
+
+    def test_coach_eats_when_hungry_with_food(self, tmp_path):
+        loop, cmd_file = self._make_loop(tmp_path)
+        gs = GameState(energy=150.0, inventory=["Apple", "TShirt_White"])
+        assert loop._run_bridge_coach(gs) is True
+        data = json.loads(cmd_file.read_text())
+        assert data["action"] == "eat"
+        # Cooldown prevents immediate second eat
+        assert loop._run_bridge_coach(gs) is False
+
+    def test_coach_attacks_close_zombie_and_equips_weapon(self, tmp_path):
+        loop, cmd_file = self._make_loop(tmp_path)
+        gs = GameState(
+            hands_item="KitchenKnife",
+            stance="crouch",
+            nearby_entities=[{"type": "Zombie", "distance": 2.0}],
+        )
+        assert loop._run_bridge_coach(gs) is True
+        # Close zombie uses attack (or stance stand first? coach sends stance then attack)
+        data = json.loads(cmd_file.read_text())
+        assert data["action"] == "attack"
+
+        gs2 = GameState(hands_item="", inventory=["KitchenKnife"])
+        assert loop._run_bridge_coach(gs2) is True
+        assert json.loads(cmd_file.read_text())["action"] == "equip"
+
+    def test_move_with_nav_target_writes_heading_bearing(self, tmp_path):
+        from dayz_ai_puppet.agent.actions import Action, ActionType
+
+        loop, cmd_file = self._make_loop(tmp_path)
+        loop.nav_target = loop.navigator.find_landmark("Tisy Military Base")
+        loop._target_bearing_deg = 290.0
+        loop._execute_action(Action(type=ActionType.MOVE, params={"forward": 1, "duration": 4}))
+        data = json.loads(cmd_file.read_text())
+        assert data["action"] == "move"
+        assert data["heading_bearing"] == 290.0
+        assert data["distance"] == 20.0

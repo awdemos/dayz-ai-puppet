@@ -15,6 +15,7 @@ class AIPlayerManager
     protected int m_StuckTicks = 0;
     protected string m_StanceName = "stand";
     protected string m_LastResult = "";
+    protected float m_TargetBearing = -1.0;
     protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
@@ -619,6 +620,7 @@ class AIPlayerManager
                 {
                     m_MoveRemaining = 0.0;
                     m_StrafeRemaining = 0.0;
+                    m_TargetBearing = -1.0;
                 }
                 else if (data.action == "loot")
                 {
@@ -660,8 +662,13 @@ class AIPlayerManager
                 }
                 else
                 {
-                    if (data.yaw_delta != 0.0)
+                    if (data.heading_bearing >= 0.0)
                     {
+                        m_TargetBearing = data.heading_bearing;
+                    }
+                    else if (data.yaw_delta != 0.0)
+                    {
+                        m_TargetBearing = -1.0;
                         vector turned = RotateForwardYaw(m_AIPlayer.GetDirection(), data.yaw_delta);
                         m_AIPlayer.SetDirection(turned);
                     }
@@ -669,6 +676,11 @@ class AIPlayerManager
                     m_StrafeRemaining = data.right;
                 }
             }
+        }
+
+        if (m_TargetBearing >= 0.0)
+        {
+            m_AIPlayer.SetDirection(Vector(SinDeg(m_TargetBearing), 0.0, CosDeg(m_TargetBearing)));
         }
 
         vector curDir = m_AIPlayer.GetDirection();
@@ -765,4 +777,5 @@ class AICommandData
     float right = 0.0;
     float yaw_delta = 0.0;
     string param = "";
+    float heading_bearing = -1.0;
 }
