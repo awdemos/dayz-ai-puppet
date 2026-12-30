@@ -84,7 +84,7 @@ class LiveRuntime:
         self.bridge = ServerBridge(
             cmd_file, state_file, max_state_age_s=settings.server_state_max_age_s
         )
-        self.wm = WindowManager(":1")
+        self.wm = WindowManager(os.environ.get("DISPLAY", ":1"))
         self.input_dev: UInputDevice | None = None
         self.navigator = GPSNavigator()
         self.waypoints = WaypointDirector(self.navigator)
@@ -296,11 +296,7 @@ class LiveRuntime:
         if wid is None:
             return
         self.wm.focus_window_id(wid)
-        if self.input_dev is not None:
-            # DayZ death screen Respawn is typically leftmost bottom button; press Enter as confirm
-            self.input_dev.key_down(28)
-            time.sleep(0.08)
-            self.input_dev.key_up(28)
+        self.wm.press_key("Return")
 
     def _on_speech_start(self) -> None:
         try:
@@ -314,10 +310,11 @@ class LiveRuntime:
             self.dialogue.enqueue_heard(text)
 
     def run(self) -> None:
-        self.input_dev = UInputDevice(
-            [15, 28, 57, self.settings.voice_ptt_code], display=":1", warmup_s=3.0
-        )
-        self.input_dev.open()
+        if self.settings.voice_input_mode != "xtest":
+            self.input_dev = UInputDevice(
+                [15, 28, 57, self.settings.voice_ptt_code], display=":1", warmup_s=3.0
+            )
+            self.input_dev.open()
 
         if self.settings.voice_enabled:
             self.voice = VoiceSystem(
@@ -325,7 +322,6 @@ class LiveRuntime:
                 on_speech=self._on_speech,
                 on_speech_start=self._on_speech_start,
             )
-            # Share supervisor's persistent uinput device (avoids 2 keyboard devices)
             self.voice.ptt = self.input_dev
             self.voice.start_background(listen=True)
             self.dialogue = DialogueManager(

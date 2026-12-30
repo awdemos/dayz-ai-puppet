@@ -117,7 +117,7 @@ def test_pactl_parsers_and_speech_filter():
     assert so_map[6578] == 6656
     blocks = (
         'Source Output #6578\n\tCorked: no\n\t\tapplication.name = "DayZ"\n'
-        'Source Output #99\n\tCorked: yes\n'
+        "Source Output #99\n\tCorked: yes\n"
     )
     assert parse_block_indices(blocks, "Source Output #", 'application.name = "DayZ"') == [6578]
 
@@ -204,3 +204,42 @@ def test_admin_server_endpoints():
 def test_argv_has_exe_matching():
     assert argv_has_exe(["S:\\steamapps\\common\\DayZ\\DayZ_x64.exe", "-connect=1"], "DayZ_x64.exe")
     assert not argv_has_exe(["bash", "-c", "pkill DayZ_x64.exe"], "DayZ_x64.exe")
+
+
+def test_voice_speak_xtest_order(tmp_path):
+    import wave as wmod
+    from unittest.mock import patch as mpatch
+
+    from dayz_ai_puppet.live.voice import VoiceSystem
+
+    settings = Settings(kimi_api_key="x", voice_input_mode="xtest")
+    calls = []
+    vs = VoiceSystem(settings)
+    vs.work_dir = tmp_path
+
+    def fake_req(payload, timeout_s=0):
+        wav_path = payload["wav_path"]
+        with wmod.open(wav_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(22050)
+            wf.writeframes(b"\x00\x00" * 22050)
+        return {"ok": True}
+
+    class FakeTTS:
+        def request(self, payload, timeout_s=0):
+            return fake_req(payload, timeout_s)
+
+    vs.tts = FakeTTS()
+    vs.route_dayz_mic = lambda: True
+    vs.wm.find_dayz_window = lambda: 123
+    vs.wm.focus_window_id = lambda wid: None
+    vs.wm.key_down_key = lambda k: calls.append(("down", k))
+    vs.wm.key_up_key = lambda k: calls.append(("up", k))
+
+    with mpatch("dayz_ai_puppet.live.voice.subprocess.run") as mrun:
+        mrun.return_value = MagicMock(returncode=0)
+        res = vs.speak("Hello player nearby")
+    assert res["ok"] is True
+    assert calls[0] == ("down", "o") and calls[-1] == ("up", "o")
+    assert vs.speak_count == 1 and vs.last_spoken == "Hello player nearby"
