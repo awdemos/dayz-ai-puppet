@@ -135,3 +135,9 @@ incoming audio from DayZ's output monitor in background threads. See `live_runti
 `$profile:DayZAIPuppet/` for an audit log of policy moves, LLM actions, launches, and respawn clicks, and
 `data/live_status.json` for periodic status snapshots. Voice transcripts are appended to
 `/tmp/dayz-voice-*/voice_history.jsonl` (the active work dir is per service start).
+
+## Server-side bots (Option A) on port 8766
+
+- List bots and conversation feed: `curl -s http://127.0.0.1:8766/status`
+- Post a bot line: `curl -s -X POST http://127.0.0.1:8766/speak -H 'Content-Type: application/json' -d '{"bot":"Breeze","text":"Anyone near the church?"}'`
+- Scale bot count live: edit `/var/home/a/dayz-server/profiles/DayZAIPuppet/bots.json` (`count`: 0-8, or `enabled: false` to clear). Server applies within ~10s and Python `dayz-ai-bots.service` follows within ~5s. No restart needed.

@@ -21,6 +21,14 @@ class AIServerBots
     protected ref array<string> m_Names = new array<string>();
     protected ref Timer m_Timer;
 
+    int ModInt(int a, int b)
+    {
+        if (b <= 0)
+            return 0;
+        int q = (int)Math.Floor(a / b);
+        return a - (q * b);
+    }
+
     static AIServerBots GetInstance()
     {
         if (!s_Instance)
@@ -75,9 +83,9 @@ class AIServerBots
         {
             int i = m_Bots.Count();
             string id = "bot" + (i + 1).ToString();
-            string name = namePool.Get(i % namePool.Count());
+            string name = namePool.Get(ModInt(i, namePool.Count()));
             float angle = i * 137.5;
-            float radius = cfg.spreadMeters * (0.85 + 0.15 * (i % 3));
+            float radius = cfg.spreadMeters * (0.85 + 0.15 * ModInt(i, 3));
             float x = cfg.originX + AIPlayerManager.SinDeg(angle) * radius;
             float z = cfg.originZ + AIPlayerManager.CosDeg(angle) * radius;
             AIServerBot bot = new AIServerBot();

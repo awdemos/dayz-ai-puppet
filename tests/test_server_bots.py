@@ -1,4 +1,5 @@
 import json
+import time
 
 from dayz_ai_puppet.bots.runtime import (
     PERSONAS,
@@ -59,3 +60,38 @@ def test_waypoint_rank_deterministic_same_input():
     wd = WaypointDirector(rank_offset=1)
     a, *_ = wd.target_for((1000.0, 5.0, 1000.0))
     assert a
+
+
+def test_bot_worker_replies_to_broadcast_after_cooldown(tmp_path):
+    import concurrent.futures
+
+    from dayz_ai_puppet.bots.runtime import BotWorker
+    from dayz_ai_puppet.server.state_client import GameState
+
+    settings = Settings(
+        kimi_api_key="x",
+        planner_base_url="http://localhost:8331/v1",
+        bots_social_cooldown_s=20.0,
+    )
+    feed = SocialFeed(tmp_path / "social.jsonl")
+    gs = GameState(connected=True, health=100.0, position=(10600.0, 6.0, 2400.0))
+    w = BotWorker("bot1", "Ember", tmp_path, settings, feed, index=0)
+    w.bridge.get_state = lambda: gs
+    feed.post("bot2", "Breeze", "Anyone nearby have spare water?", pos=[10610.0, 6.0, 2400.0])
+
+    fut = concurrent.futures.Future()
+    fut.set_result("I have a cola you can have.")
+    w.exec_pool.submit = lambda *a, **kw: fut
+
+    w._last_social_ts = time.monotonic()
+    w._next_social_interval = 20.0
+    w._tick_social(gs, time.monotonic())
+    assert w._social_future is None  # still on cooldown, broadcast must stay unhandled
+
+    w._last_social_ts = time.monotonic() - 100.0
+    w._tick_social(gs, time.monotonic())
+    assert w._social_future is not None  # now replied
+    w._tick_social(gs, time.monotonic())
+    directed = [s for s in feed.snapshot(10) if s.get("to_id") == "bot2"]
+    assert len(directed) == 1 and directed[0]["text"] == "I have a cola you can have."
+    w.close()

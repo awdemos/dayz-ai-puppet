@@ -18,6 +18,7 @@ src/dayz_ai_puppet/
   loop.py              Main see-think-act loop
   curriculum.py        Curriculum goal engine (progress counters, auto-advance, terminal stop)
   live/                Continuous Linux live runtime (`python -m dayz_ai_puppet.live`): supervisor, policy, bridge, planner, voice, dialogue, admin HTTP
+  bots/                Multi-bot runtime (`python -m dayz_ai_puppet.bots`, `dayz-ai-bots.service`, port 8766) driving server-side bots via per-bot bridge files
   agent/
     actions.py         Action dataclasses and JSON parsing
     kimi.py            Kimi 2.6 Vision API client (OpenAI SDK)
