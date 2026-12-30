@@ -468,3 +468,16 @@ def test_human_trade_falls_back_to_supply_parcel_when_inventory_empty():
     assert r["decision"] == "accept_trade" and r["trade_item"] == "SodaCan_Cola"
     r2 = evaluate_negotiation(book, "human_2", "Sam", "got any bandages?", [], 100.0, is_human=True)
     assert r2["trade_item"] == "BandageDressing"
+
+
+def test_unacked_pending_command_not_overwritten_until_acked_or_timeout():
+    settings = _settings(bots_base_dir="/tmp", bots_admin_port=0)
+    from dayz_ai_puppet.bots.runtime import BotAgent
+    sup = BotSupervisor.__new__(BotSupervisor)
+    sup._pending = {}
+    ag = BotAgent("bot1", "Ember", settings, 0)
+    sup._queue_action(ag, {"action": "drop_trade_gift", "params": {"item": "Pear"}}, force=True)
+    first_seq = sup._pending["bot1"][0]
+    sup._queue_action(ag, {"action": "move", "params": {"duration": 3}})
+    assert sup._pending["bot1"][0] == first_seq
+    assert sup._pending["bot1"][2]["action"] == "drop_trade_gift"
