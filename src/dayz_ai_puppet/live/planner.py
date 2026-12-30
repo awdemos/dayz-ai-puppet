@@ -63,11 +63,17 @@ VOICE_PROMPT = (
 
 class LivePlanner:
     def __init__(
-        self, settings: Any, persona: str = "Frost", persona_style: str = ""
+        self,
+        settings: Any,
+        persona: str = "Frost",
+        persona_style: str = "",
+        compact: bool = False,
+        extra_base_urls: list[str] | None = None,
     ) -> None:
         self.settings = settings
         self.persona = persona
         self.persona_style = persona_style
+        self.compact = compact
         self.client = OpenAI(
             api_key=settings.planner_api_key or "none",
             base_url=settings.planner_base_url,
@@ -75,6 +81,47 @@ class LivePlanner:
             max_retries=0,
         )
         self.model = settings.planner_model
+        import threading
+
+        self._rr_lock = threading.Lock()
+        self._rr_idx = 0
+        self.endpoint_stats: dict[str, dict[str, float]] = {}
+        self._extra_endpoints: list[tuple[str, Any, str]] = []
+        urls: list[str] = []
+        if extra_base_urls:
+            urls = list(extra_base_urls)
+        elif getattr(settings, "planner_extra_base_urls", ""):
+            urls = [
+                u.strip()
+                for u in str(settings.planner_extra_base_urls).split(",")
+                if u.strip()
+            ]
+        primary_url = settings.planner_base_url.rstrip("/")
+        for u in urls:
+            norm = u.rstrip("/")
+            if norm == primary_url:
+                continue
+            c = OpenAI(
+                api_key=getattr(settings, "planner_api_key", "") or "none",
+                base_url=u,
+                timeout=30.0,
+                max_retries=0,
+            )
+            model_id = self.model
+            try:
+                lst = c.models.list()
+                if lst.data and lst.data[0].id:
+                    model_id = lst.data[0].id
+            except Exception as exc:
+                log.debug("could not list models at %s: %s", u, exc)
+            self._extra_endpoints.append((u, c, model_id))
+            self.endpoint_stats[u] = {"calls": 0, "ok": 0, "fail": 0, "total_ms": 0.0}
+        self.endpoint_stats[settings.planner_base_url] = {
+            "calls": 0,
+            "ok": 0,
+            "fail": 0,
+            "total_ms": 0.0,
+        }
         self.decide_prompt = PLANNER_PROMPT
         self.voice_prompt = VOICE_PROMPT
         if persona != "Frost" or persona_style:
@@ -95,17 +142,84 @@ class LivePlanner:
                 "Respond directly to what the other survivor just said or to the situation."
             )
 
+    def _endpoints(self) -> list[tuple[str, Any, str]]:
+        return [
+            (self.settings.planner_base_url, self.client, self.model),
+            *self._extra_endpoints,
+        ]
+
     def _call(self, system: str, user: str, max_tokens: int) -> str:
-        resp = self.client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            temperature=0.2,
-            max_tokens=max_tokens,
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
-        )
-        return (resp.choices[0].message.content or "").strip()
+        eps = self._endpoints()
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        extra = {"chat_template_kwargs": {"enable_thinking": False}}
+
+        if len(eps) == 1:
+            resp = self.client.chat.completions.create(
+                model=self.model,
+                messages=msgs,
+                temperature=0.2,
+                max_tokens=max_tokens,
+                extra_body=extra,
+            )
+            return (resp.choices[0].message.content or "").strip()
+
+        import time
+
+        timeout_s = float(getattr(self.settings, "bots_llm_timeout_s", 25.0))
+        with self._rr_lock:
+            start = self._rr_idx
+            self._rr_idx = (self._rr_idx + 1) % len(eps)
+        last_exc: Exception | None = None
+        for offset in range(len(eps)):
+            url, client, model_id = eps[(start + offset) % len(eps)]
+            st = self.endpoint_stats.setdefault(
+                url, {"calls": 0, "ok": 0, "fail": 0, "total_ms": 0.0}
+            )
+            st["calls"] += 1
+            t0 = time.monotonic()
+            try:
+                resp = client.chat.completions.create(
+                    model=model_id,
+                    messages=msgs,
+                    temperature=0.2,
+                    max_tokens=max_tokens,
+                    extra_body=extra,
+                    timeout=timeout_s,
+                )
+                dt_ms = (time.monotonic() - t0) * 1000.0
+                st["ok"] += 1
+                st["total_ms"] += dt_ms
+                return (resp.choices[0].message.content or "").strip()
+            except Exception as exc:
+                st["fail"] += 1
+                st["total_ms"] += (time.monotonic() - t0) * 1000.0
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
 
     def state_summary(self, gs: GameState, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.compact:
+            d = {
+                "pos": [round(v) for v in gs.position],
+                "hp": round(gs.health),
+                "blood": round(gs.blood),
+                "energy": round(gs.energy),
+                "water": round(gs.water),
+                "bleed": int(bool(gs.bleeding)),
+                "hands": gs.hands_item,
+                "inv": gs.inventory[:10],
+                "items": (gs.nearby_items or [])[:6],
+                "threats": (
+                    getattr(gs, "nearby_targets", None) or gs.nearby_entities or []
+                )[:5],
+                "last": gs.last_action_result[-90:],
+                "move_m": round(gs.move_remaining, 1),
+                "kills": gs.zombies_killed,
+                "water_ahead": gs.terrain_ahead_20 < 1.2,
+            }
+            if extra:
+                d.update(extra)
+            return d
         d: dict[str, Any] = {
             "pos": [round(v, 1) for v in gs.position],
             "health": round(gs.health, 1),

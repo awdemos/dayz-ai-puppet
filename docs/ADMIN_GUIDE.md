@@ -141,3 +141,7 @@ incoming audio from DayZ's output monitor in background threads. See `live_runti
 - List bots and conversation feed: `curl -s http://127.0.0.1:8766/status`
 - Post a bot line: `curl -s -X POST http://127.0.0.1:8766/speak -H 'Content-Type: application/json' -d '{"bot":"Breeze","text":"Anyone near the church?"}'`
 - Scale bot count live: edit `/var/home/a/dayz-server/profiles/DayZAIPuppet/bots.json` (`count`: 0-8, or `enabled: false` to clear). Server applies within ~10s and Python `dayz-ai-bots.service` follows within ~5s. No restart needed.
+
+## Scaled bot monitoring
+
+`curl -s http://127.0.0.1:8766/status` includes `sim_rate` (1.0 = server real-time), `server_move_ticks_per_s` (~4.0 nominal), `llm_pool` per-endpoint latency/failure stats, and `pending_cmds`. Time series: `$profile:DayZAIPuppet/bots/metrics.jsonl`. LLM pool failover endpoints configured with `PLANNER_EXTRA_BASE_URLS` (comma-separated base URLs).
