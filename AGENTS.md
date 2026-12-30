@@ -60,7 +60,9 @@ ruff format src tests
 - `pydantic-settings` loads config from `.env`; copy `.env.example` to `.env` and set `KIMI_API_KEY`.
 - Input backend `auto` uses pydirectinput when importable (Windows), `/dev/uinput` on Linux when writable, and X11 XTEST otherwise (`INPUT_BACKEND=uinput` or `x11` to force). Prefer `uinput` on Wayland/Proton because XTEST key events are not delivered there; uinput keys, buttons, and relative mouse motion reach the game directly. Window focus/capture targets `WINDOW_NAME` via xdotool (excluding launcher windows), and capture uses `XGetImage` on the window because root `mss` grabs can be black on XWayland.
 - Screenshots are resized to `CAPTURE_WIDTH x CAPTURE_HEIGHT` and JPEG-encoded before being sent to the Vision API.
-- The server mod writes `state.json` continuously; the controller reads it via `SERVER_STATE_FILE` or `SERVER_STATE_URL`.
+- The server mod writes `$profile:DayZAIPuppet/state.json` continuously; the controller reads it via `SERVER_STATE_FILE` (set `SERVER_STATE_URL=""` for direct file reads).
+- Server command bridge: when `SERVER_COMMAND_FILE` points to `$profile:DayZAIPuppet/command.json`, `move`, `look`, `run`, and `stop` actions write 32-bit-safe incrementing `seq` commands that the server mod applies directly to the bound player (`SetPosition`/`SetDirection` on a 0.25s timer). Non-bridge actions do not emit OS keystrokes in bridge mode. Keep `seq` below 2^31 because Enforce `int` is 32-bit.
+- Text planner: setting `PLANNER_BASE_URL` (for example Mac Studio `http://192.168.2.9:8331/v1` with `ThinkingCap-Qwen4-35B-A3B-Q4_K_M`) uses a text-only planner on ticks without a screenshot (telemetry from `state.json`, thinking disabled via `chat_template_kwargs.enable_thinking=false`). `VISION_EVERY_N_TICKS=0` uses Mac Studio on every tick; set `>0` to run cloud vision every Nth tick.
 - Reflexes run before the LLM call: prone when shot, melee infected within `REFLEX_MELEE_RANGE`, heal below `REFLEX_LOW_HEALTH_THRESHOLD`.
 
 ## Gotchas
