@@ -1,8 +1,4 @@
-"""Persistent /dev/uinput virtual input device and X11 window helpers.
-
-Created ONCE per process and kept open: recreating uinput devices per event drops keys
-while Wayland/libinput enumerates the device.
-"""
+"""Persistent uinput keyboard device and X11 window helpers (created once, kept open)."""
 
 from __future__ import annotations
 
@@ -15,32 +11,18 @@ import time
 from collections.abc import Iterable
 
 EV_KEY = 0x01
-EV_REL = 0x02
 EV_SYN = 0x00
 UI_SET_EVBIT = 0x40045564
 UI_SET_KEYBIT = 0x40045565
-UI_SET_RELBIT = 0x40045567
 UI_DEV_SETUP = 0x405C5503
 UI_DEV_CREATE = 0x5501
 UI_DEV_DESTROY = 0x5502
 
-BTN_LEFT = 0x110
-BTN_RIGHT = 0x111
-KEY_O = 24
-KEY_TAB = 15
-KEY_ENTER = 28
-KEY_SPACE = 57
-
 
 class UInputDevice:
-    def __init__(
-        self,
-        keycodes: Iterable[int],
-        display: str = ":1",
-        warmup_s: float = 3.5,
-    ) -> None:
+    def __init__(self, keycodes: Iterable[int], display: str = ":1", warmup_s: float = 3.0) -> None:
         self.display = display
-        self.codes = sorted(set(int(c) for c in keycodes) | {BTN_LEFT, BTN_RIGHT})
+        self.codes = sorted(set(int(c) for c in keycodes))
         self.warmup_s = warmup_s
         self.fd: int | None = None
         self._held: set[int] = set()
@@ -51,21 +33,15 @@ class UInputDevice:
         fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
         try:
             fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
-            fcntl.ioctl(fd, UI_SET_EVBIT, EV_REL)
-            fcntl.ioctl(fd, UI_SET_RELBIT, 0x00)  # REL_X
-            fcntl.ioctl(fd, UI_SET_RELBIT, 0x01)  # REL_Y
             for code in self.codes:
                 fcntl.ioctl(fd, UI_SET_KEYBIT, code)
-            setup = struct.pack(
-                "<HHHH80sI",
-                3,
-                0x1D6B,
-                0x0201,
-                9,
-                b"DayZAIPuppet Live Kbd".ljust(80, b"\0"),
-                0,
+            fcntl.ioctl(
+                fd,
+                UI_DEV_SETUP,
+                struct.pack(
+                    "<HHHH80sI", 3, 0x1D6B, 0x0201, 9, b"DayZAIPuppet Kbd".ljust(80, b"\0"), 0
+                ),
             )
-            fcntl.ioctl(fd, UI_DEV_SETUP, setup)
             fcntl.ioctl(fd, UI_DEV_CREATE)
         except Exception:
             os.close(fd)
@@ -87,10 +63,10 @@ class UInputDevice:
         self._emit(EV_KEY, code, 0)
         self._held.discard(code)
 
-    def click_left(self) -> None:
-        self._emit(EV_KEY, BTN_LEFT, 1)
-        time.sleep(0.06)
-        self._emit(EV_KEY, BTN_LEFT, 0)
+    def press(self, code: int) -> None:
+        self.key_down(code)
+        time.sleep(0.07)
+        self.key_up(code)
 
     def close(self) -> None:
         if self.fd is None:
@@ -161,17 +137,16 @@ class WindowManager:
         self.focus_window_id(wid)
         return True
 
-    def window_origin(self, wid: int) -> tuple[int, int, int, int]:
+    def window_size(self, wid: int) -> tuple[int, int]:
         out = self._run("getwindowgeometry", "--shell", str(wid))
         vals = dict(x.split("=", 1) for x in out.splitlines() if "=" in x)
-        return (
-            int(vals.get("X", 0)),
-            int(vals.get("Y", 0)),
-            int(vals.get("WIDTH", 800)),
-            int(vals.get("HEIGHT", 600)),
-        )
+        return int(vals.get("WIDTH", 800)), int(vals.get("HEIGHT", 600))
 
-    def click_root(self, dev: UInputDevice, x: int, y: int) -> None:
-        self._run("mousemove", str(int(x)), str(int(y)))
-        time.sleep(0.15)
-        dev.click_left()
+    def click_in_window(self, wid: int, rx: int, ry: int) -> None:
+        subprocess.run(
+            [
+                self._tool, "mousemove", "--window", str(wid), str(int(rx)), str(int(ry)),
+                "click", "1",
+            ],
+            capture_output=True, text=True, timeout=8, env=self._env,
+        )

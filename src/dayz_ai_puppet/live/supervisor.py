@@ -198,33 +198,29 @@ class LiveRuntime:
             return True
 
         self._write_status(gs, mode="reconnecting_client")
-        game_pids = scan_pids_for_exe("DayZ_x64.exe")
-        launcher_pids = scan_pids_for_exe("DayZLauncher.exe")
-        be_pids = scan_pids_for_exe("DayZ_BE.exe")
-
-        if not game_pids:
-            for pid in be_pids:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except Exception:
-                    pass
-            if not launcher_pids:
-                subprocess.Popen(
-                    [
-                        "systemd-run",
-                        "--user",
-                        "--unit=dayz-puppet-client",
-                        "--collect",
-                        str(SERVER_DIR / "start-client.sh"),
-                    ],
-                    cwd=str(SERVER_DIR),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-
         started = time.time()
         last_play_click = 0.0
+        last_launch_ts = 0.0
+
+        def _launch_client_unit() -> None:
+            unit = f"dayz-client-launch-{int(time.time())}.service"
+            subprocess.run(
+                [
+                    "systemctl", "--user", "reset-failed", unit,
+                ],
+                capture_output=True, timeout=5,
+            )
+            subprocess.Popen(
+                [
+                    "systemd-run", "--user", f"--unit={unit}", "--collect",
+                    str(SERVER_DIR / "start-client.sh"),
+                ],
+                cwd=str(SERVER_DIR),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
         server_check_counter = 0
         while time.time() - started < 320.0 and self._running and not self._stop_event.is_set():
             time.sleep(4.0)
@@ -234,6 +230,7 @@ class LiveRuntime:
                 if not scan_server_pids():
                     log.warning("Server exited during client connect; restarting server")
                     return False
+
             gs = self.bridge.get_state()
             if gs.connected and gs.health > 0:
                 self.wm.place_and_focus()
@@ -243,20 +240,37 @@ class LiveRuntime:
 
             now = time.monotonic()
             live_game = scan_pids_for_exe("DayZ_x64.exe")
+            launcher_pids = scan_pids_for_exe("DayZLauncher.exe")
             lw = self.wm.find_launcher_window()
+
+            if not live_game and not launcher_pids and time.monotonic() - last_launch_ts > 25.0:
+                for pid in scan_pids_for_exe("DayZ_BE.exe"):
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except Exception:
+                        pass
+                _launch_client_unit()
+                last_launch_ts = time.monotonic()
+                last_play_click = time.monotonic()
+                self._audit({"ts": round(time.time(), 3), "event": "client_launch"})
+                continue
+
             if (
                 not live_game
                 and lw is not None
                 and now - last_play_click > 20.0
                 and time.time() - started > 15.0
             ):
-                if self.input_dev is not None and self.input_dev.fd is not None:
-                    self.wm.focus_window_id(lw)
-                    time.sleep(0.3)
-                    x, y, w, h = self.wm.window_origin(lw)
-                    self.wm.click_root(self.input_dev, x + int(w * 0.11), y + int(h * 0.92))
-                    last_play_click = now
-                    self._audit({"ts": round(time.time(), 3), "event": "launcher_play_click"})
+                self.wm.focus_window_id(lw)
+                time.sleep(0.4)
+                w, h = self.wm.window_size(lw)
+                rx, ry = int(w * 0.11), int(h * 0.92)
+                # Click twice: first click focuses unfocused launcher, second hits PLAY.
+                self.wm.click_in_window(lw, rx, ry)
+                time.sleep(0.5)
+                self.wm.click_in_window(lw, rx, ry)
+                last_play_click = time.monotonic()
+                self._audit({"ts": round(time.time(), 3), "event": "launcher_play_doubleclick"})
         return False
 
     def _handle_dead(self, gs: Any) -> None:

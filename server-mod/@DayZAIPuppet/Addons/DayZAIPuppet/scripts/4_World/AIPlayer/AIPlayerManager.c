@@ -259,6 +259,9 @@ class AIPlayerManager
         if (m_AIPlayer && !m_SpawnedStandalone)
             return;
 
+        if (!m_AIPlayer)
+            AIStateExporter.ExportDisconnected();
+
         array<Man> players = new array<Man>();
         GetGame().GetPlayers(players);
         int count = players.Count();
