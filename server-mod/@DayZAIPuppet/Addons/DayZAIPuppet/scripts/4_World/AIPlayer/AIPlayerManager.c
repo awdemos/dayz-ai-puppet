@@ -135,7 +135,8 @@ class AIPlayerManager
             return;
 
         array<Man> players = new array<Man>();
-        int count = GetGame().GetPlayers(players);
+        GetGame().GetPlayers(players);
+        int count = players.Count();
         for (int i = 0; i < count && i < players.Count(); i++)
         {
             PlayerBase pb = PlayerBase.Cast(players.Get(i));
