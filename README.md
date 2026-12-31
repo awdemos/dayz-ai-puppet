@@ -1,5 +1,7 @@
 # DayZ AI Puppet
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/awdemos)
+
 An experimental Python agent that plays DayZ. It captures the game window, sends the screenshot plus game state to the Kimi 2.6 Vision model, and injects keyboard and mouse input based on the JSON the model returns.
 
 ## What it does
