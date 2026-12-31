@@ -100,13 +100,9 @@ class AIServerBot : AIPlayerManager
     {
         if (!player)
             return;
-        vector p = player.GetPosition();
-        EntityAI ent = EntityAI.Cast(GetGame().CreateObject(type, Vector(p[0], p[1] + 0.4, p[2]), false, true));
-        if (!ent)
-            return;
-        bool ok = player.GetInventory().TakeEntityToTargetInventory(InventoryMode.SERVER, player, FindInventoryLocationType.CARGO, ent);
-        if (!ok)
-            GetGame().ObjectDelete(ent);
+        EntityAI ent = player.GetInventory().CreateInInventory(type);
+        if (!ent && player.GetHumanInventory())
+            player.GetHumanInventory().CreateInHands(type);
     }
 
     void OutfitBot(PlayerBase player)
@@ -120,10 +116,8 @@ class AIServerBot : AIPlayerManager
         GiveBotCargo(player, "Apple");
         GiveBotCargo(player, "SodaCan_Cola");
 
-        vector kp = player.GetPosition();
-        EntityAI knife = EntityAI.Cast(GetGame().CreateObject("KitchenKnife", Vector(kp[0], kp[1] + 0.4, kp[2]), false, true));
-        if (knife)
-            player.ServerTakeEntityToHands(knife);
+        if (player.GetHumanInventory())
+            player.GetHumanInventory().CreateInHands("KitchenKnife");
     }
 
     bool IsAllowedGiftType(string t)

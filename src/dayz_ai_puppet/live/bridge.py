@@ -221,6 +221,10 @@ class ServerBridge:
         elif op in ("load", "load_payload"):
             cmd["action"] = "load_payload"
             cmd["param"] = str(p.get("item", p.get("param", "mortars")))[:40]
+        elif op in ("return", "return_home", "come_back"):
+            cmd["action"] = "return_land"
+            cmd["x"] = round(float(p.get("x", cx)), 2) if p.get("x") is not None else round(cx, 2)
+            cmd["z"] = round(float(p.get("z", cz)), 2) if p.get("z") is not None else round(cz, 2)
         elif op in ("takeoff", "hover", "follow", "land", "despawn"):
             cmd["action"] = op
         elif op in ("rtl", "return"):

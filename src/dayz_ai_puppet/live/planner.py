@@ -43,7 +43,7 @@ PLANNER_PROMPT = (
     '- drop: {"item":"ClassName"}\n'
     "- attack: {} (melee; server pursues nearby zombies)\n"
     "- eat: {}, drink: {}, heal: {} (needs food, drink, or bandage/med in inventory)\n"
-    '- drone: {"op":"claim|move|goto|hover|follow|camera|mortar|payload|land|despawn",...} '
+    '- drone: {"op":"claim|move|goto|camera|mortar|payload|return|land",...} '
     "(claim takes control of a parked drone near you; goto uses heading_bearing and distance; "
     "move uses forward (-1..1) and duration; camera uses mode day/night/thermal)\n"
     "Rules:\n"

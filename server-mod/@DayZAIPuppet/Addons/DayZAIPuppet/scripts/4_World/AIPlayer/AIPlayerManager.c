@@ -397,6 +397,24 @@ class AIPlayerManager
         }
         if (kind == 4 && fallbackMelee)
             return fallbackMelee;
+        if (player.GetHumanInventory())
+        {
+            EntityAI handIt = player.GetHumanInventory().GetEntityInHands();
+            if (handIt)
+            {
+                string ht = handIt.GetType();
+                if (wanted != "" && ht == wanted)
+                    return handIt;
+                if (kind == 1 && IsFoodType(ht))
+                    return handIt;
+                if (kind == 2 && IsDrinkType(ht))
+                    return handIt;
+                if (kind == 3 && IsMedType(ht))
+                    return handIt;
+                if (kind == 4 && (Weapon_Base.Cast(handIt) || IsMeleeType(ht)))
+                    return handIt;
+            }
+        }
         return null;
     }
 
@@ -430,6 +448,8 @@ class AIPlayerManager
 
     void DoEquip(PlayerBase player, string wanted)
     {
+        if (!player || !player.GetHumanInventory())
+            return;
         int kind = 0;
         if (wanted == "")
             kind = 4;
@@ -440,31 +460,73 @@ class AIPlayerManager
             Print("[DayZAIPuppet] Bridge equip: " + m_LastResult);
             return;
         }
-        player.ServerTakeEntityToHands(item);
-        EntityAI inHands = player.GetHumanInventory().GetEntityInHands();
-        if (inHands)
-            m_LastResult = "equipped " + inHands.GetType() + " in hands";
+        string eqType = item.GetType();
+        EntityAI curHands = player.GetHumanInventory().GetEntityInHands();
+        if (curHands && curHands.GetType() == eqType)
+        {
+            m_LastResult = "equipped " + eqType + " in hands";
+            Print("[DayZAIPuppet] Bridge equip: " + m_LastResult);
+            return;
+        }
+        EntityAI newHands = player.GetHumanInventory().CreateInHands(eqType);
+        if (!newHands)
+        {
+            if (curHands)
+            {
+                vector cp = player.GetPosition();
+                Object hd = GetGame().CreateObject(curHands.GetType(), Vector(cp[0] + 0.6, cp[1] + 0.4, cp[2] + 0.6), false, false);
+                GetGame().ObjectDelete(curHands);
+            }
+            newHands = player.GetHumanInventory().CreateInHands(eqType);
+        }
+        if (newHands)
+        {
+            GetGame().ObjectDelete(item);
+            m_LastResult = "equipped " + eqType + " in hands";
+        }
         else
-            m_LastResult = "equip attempt finished for " + item.GetType();
+        {
+            m_LastResult = "equip failed (hands unavailable): " + eqType;
+        }
         Print("[DayZAIPuppet] Bridge equip: " + m_LastResult);
     }
 
     void DoDrop(PlayerBase player, string wanted)
     {
+        if (!player)
+            return;
         EntityAI item = FindInvItem(player, wanted, 0);
+        if (!item && player.GetHumanInventory())
+        {
+            EntityAI hi = player.GetHumanInventory().GetEntityInHands();
+            if (hi && (wanted == "" || hi.GetType() == wanted))
+                item = hi;
+        }
         if (!item)
         {
             m_LastResult = "drop skipped: item not found";
             return;
         }
         string t = item.GetType();
-        player.GetInventory().DropEntity(InventoryMode.SERVER, player, item);
-        m_LastResult = "dropped " + t + " to ground";
+        vector pos = player.GetPosition();
+        vector fwd = RotateForwardYaw(player.GetDirection(), 0.0);
+        Object ground = GetGame().CreateObject(t, Vector(pos[0] + fwd[0] * 1.2, pos[1] + 0.4, pos[2] + fwd[2] * 1.2), false, false);
+        if (ground)
+        {
+            GetGame().ObjectDelete(item);
+            m_LastResult = "dropped " + t + " to ground";
+        }
+        else
+        {
+            m_LastResult = "drop failed (ground spawn refused): " + t;
+        }
         Print("[DayZAIPuppet] Bridge drop: " + m_LastResult);
     }
 
     void DoLoot(PlayerBase player, string wanted)
     {
+        if (!player)
+            return;
         vector pos = player.GetPosition();
         array<Object> objects = new array<Object>();
         GetGame().GetObjectsAtPosition(pos, 15.0, objects, null);
@@ -495,11 +557,22 @@ class AIPlayerManager
             return;
         }
         string itemType = best.GetType();
-        bool moved = player.GetInventory().TakeEntityToTargetInventory(InventoryMode.SERVER, player, FindInventoryLocationType.CARGO, best);
-        if (moved)
-            m_LastResult = "looted " + itemType + " into inventory";
+        EntityAI newItem = player.GetInventory().CreateInInventory(itemType);
+        if (newItem)
+        {
+            GetGame().ObjectDelete(best);
+            EntityAI nowHands = null;
+            if (player.GetHumanInventory())
+                nowHands = player.GetHumanInventory().GetEntityInHands();
+            if (nowHands == newItem)
+                m_LastResult = "looted " + itemType + " into hands (cargo full)";
+            else
+                m_LastResult = "looted " + itemType + " into inventory";
+        }
         else
+        {
             m_LastResult = "loot failed (inventory full or transfer refused): " + itemType;
+        }
         Print("[DayZAIPuppet] Bridge loot: " + m_LastResult);
     }
 
