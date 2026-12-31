@@ -177,6 +177,52 @@ class SurvivalPolicy:
         "mirror",
         "hose",
     )
+    JUNK_CLASS_TOKENS = (
+        "carbatter",
+        "radiator",
+        "sparkplug",
+        "glowplug",
+        "hose",
+        "headlight",
+        "brake",
+        "piston",
+        "motor",
+        "tire",
+        "wheel",
+    )
+    CLOTHES_TOKENS = (
+        "tshirt",
+        "shirt",
+        "pants",
+        "brieches",
+        "jacket",
+        "vest",
+        "hoodie",
+        "skirt",
+        "coat",
+        "jeans",
+        "tracksuittop",
+        "sweater",
+    )
+    PROTECTED_ITEM_TOKENS = (
+        "knife",
+        "axe",
+        "machete",
+        "crowbar",
+        "wrench",
+        "shovel",
+        "ammo",
+        "rifle",
+        "pistol",
+        "shotgun",
+        "backpack",
+        "bag",
+        "hat",
+        "mask",
+        "gloves",
+        "shoes",
+        "boots",
+    )
 
     def __init__(self, planner_min_interval_s: float = 7.0) -> None:
         self.planner_min_interval_s = planner_min_interval_s
@@ -190,10 +236,11 @@ class SurvivalPolicy:
         self._last_move_bearing = 0.0
         self._escape_until = 0.0
         self._escape_bearing = 0.0
-        self._escape_offsets = [115.0, -115.0, 155.0, -155.0, 180.0, 70.0, -70.0]
+        self._escape_offsets = [90.0, -90.0, 125.0, -125.0, 160.0, -160.0, 180.0]
         self._escape_idx = 0
         self._loot_fail_until: dict[str, float] = {}
         self._last_loot_item = ""
+        self._inv_full_until = 0.0
 
     def _is_stuck(self, gs: Any, now: float) -> bool:
         pos = gs.position
@@ -208,15 +255,33 @@ class SurvivalPolicy:
             self._anchor_ts = now
             self._blocked_hits = 0
             return False
-        result = str(getattr(gs, "last_action_result", "") or "")
-        if "blocked" in result.lower():
+        result = str(getattr(gs, "last_action_result", "") or "").lower()
+        if "blocked" in result or "partial" in result or "collid" in result:
             if now - self._last_blocked_inc_ts > 1.5:
                 self._last_blocked_inc_ts = now
                 self._blocked_hits += 1
         else:
             self._blocked_hits = 0
         stagnant_s = now - self._anchor_ts
-        return self._blocked_hits >= 2 or stagnant_s > 11.0
+        return self._blocked_hits >= 2 or stagnant_s > 8.0
+
+    def _junk_drop_candidate(self, inv: set[str], hands: str) -> str:
+        keep_lower = {c.lower() for c in FOOD_DRINK_CLASSES | MED_CLASSES}
+        junk_hits: list[str] = []
+        clothes_hits: list[str] = []
+        for item in sorted(inv):
+            ln = item.lower()
+            if ln == hands or ln in keep_lower:
+                continue
+            if any(t in ln for t in self.PROTECTED_ITEM_TOKENS):
+                continue
+            if any(t in ln for t in self.JUNK_CLASS_TOKENS):
+                junk_hits.append(item)
+            elif any(t in ln for t in self.CLOTHES_TOKENS):
+                clothes_hits.append(item)
+        if junk_hits:
+            return junk_hits[0]
+        return clothes_hits[0] if clothes_hits else ""
 
     def _due(self, name: str, interval_s: float) -> bool:
         now = time.monotonic()
@@ -329,6 +394,16 @@ class SurvivalPolicy:
         result_txt = str(getattr(gs, "last_action_result", "") or "").lower()
         if "loot failed" in result_txt and self._last_loot_item:
             self._loot_fail_until[self._last_loot_item] = now_m + 120.0
+        if "inventory full" in result_txt or "transfer refused" in result_txt:
+            self._inv_full_until = now_m + 90.0
+
+        if now_m < self._inv_full_until:
+            junk = self._junk_drop_candidate(inv, hands)
+            if junk and self._due("drop_junk", 8.0):
+                return PolicyDecision(
+                    action={"action": "drop", "params": {"item": junk}},
+                    reason=f"drop_junk_{junk}",
+                )
 
         items = parse_ground_items(gs.nearby_items)
         keep_tokens = (
@@ -355,6 +430,8 @@ class SurvivalPolicy:
 
         def useful(gi: GroundItem) -> bool:
             ln = gi.name.lower()
+            if now_m < self._inv_full_until:
+                return False
             if self._loot_fail_until.get(gi.name, 0.0) > now_m:
                 return False
             if any(j in ln for j in self.JUNK_TOKENS):

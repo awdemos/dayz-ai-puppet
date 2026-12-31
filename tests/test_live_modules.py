@@ -278,6 +278,67 @@ def test_policy_skips_junk_loot_and_escapes_when_stuck():
         assert "escape" in d2.reason and not d2.ask_llm
 
 
+def test_policy_partial_stop_triggers_escape_faster():
+    from unittest.mock import patch
+
+    p = SurvivalPolicy(planner_min_interval_s=5.0)
+    t = [1000.0]
+    p._last_llm_time = 1000.0
+    gs = GameState(
+        connected=True,
+        health=100.0,
+        position=[100.0, 6.0, 100.0],
+        move_remaining=0.0,
+        last_action_result="move partial_stop against fence",
+    )
+    p._last_move_bearing = 0.0
+    with patch("dayz_ai_puppet.live.policy.time.monotonic", side_effect=lambda: t[0]):
+        p.step(gs)
+        t[0] += 1.6
+        p.step(gs)
+        t[0] += 1.7
+        d = p.step(gs)
+        assert d.action is not None and d.action["action"] == "move"
+        assert "escape" in d.reason
+        assert d.action["params"]["heading_bearing"] == 90.0
+
+
+def test_policy_drops_junk_when_inventory_full():
+    from unittest.mock import patch
+
+    p = SurvivalPolicy(planner_min_interval_s=5.0)
+    t = [1000.0]
+    p._last_llm_time = 1000.0
+    gs = GameState(
+        connected=True,
+        health=100.0,
+        energy=650.0,
+        water=650.0,
+        position=[100.0, 6.0, 100.0],
+        move_remaining=0.0,
+        inventory=["CarRadiator", "TShirt_White", "BandageDressing", "Apple"],
+        hands_item="KitchenKnife",
+        nearby_items=["Derringer (8m N)"],
+        last_action_result="loot failed (inventory full or transfer refused): Derringer",
+    )
+    with patch("dayz_ai_puppet.live.policy.time.monotonic", side_effect=lambda: t[0]):
+        d = p.step(gs)
+        assert d.action is not None and d.action["action"] == "drop"
+        assert d.action["params"]["item"] == "CarRadiator"
+        assert "drop_junk" in d.reason
+        gs.inventory.remove("CarRadiator")
+        t[0] += 8.0
+        gs.position = [103.0, 6.0, 100.0]
+        d2 = p.step(gs)
+        assert d2.action is not None and d2.action["action"] == "drop"
+        assert d2.action["params"]["item"] == "TShirt_White"
+        gs.inventory.remove("TShirt_White")
+        t[0] += 8.0
+        gs.position = [106.0, 6.0, 100.0]
+        d3 = p.step(gs)
+        assert d3.action is None
+
+
 def test_parse_nearby_threats_from_flat_strings():
     from dayz_ai_puppet.live.policy import parse_nearby_threats
 
