@@ -92,6 +92,17 @@ def clean_reply(text: str) -> str:
     return t or "Friendly survivor here, just scavenging."
 
 
+def load_exclude_ids(path: Path) -> set[str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    ids = data.get("ids") if isinstance(data, dict) else data
+    if not isinstance(ids, list):
+        return set()
+    return {str(x).strip() for x in ids if str(x).strip()}
+
+
 def load_manifest(path: Path) -> list[tuple[str, str]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1128,6 +1139,9 @@ class BotSupervisor:
                 batch = self._read_batch_state()
                 self._update_sim_telemetry(batch)
                 parsed = parse_batch_agents(batch) if batch else []
+                excluded = load_exclude_ids(Path(self.settings.bots_exclude_file))
+                if excluded:
+                    parsed = [p for p in parsed if p["id"] not in excluded]
                 for p in parsed:
                     gs_p: GameState = p["gs"]
                     if gs_p.connected:

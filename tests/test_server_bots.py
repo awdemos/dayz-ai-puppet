@@ -7,6 +7,7 @@ from dayz_ai_puppet.bots.runtime import (
     SocialFeed,
     build_batch_cmd,
     command_to_wire,
+    load_exclude_ids,
     load_manifest,
     parse_batch_agents,
     parse_nearby_players,
@@ -30,6 +31,17 @@ def test_load_manifest_and_missing(tmp_path):
     assert load_manifest(mf) == []
     mf.write_text(json.dumps({"ids": ["bot1", "bot2"], "names": ["Ember", "Breeze"]}))
     assert load_manifest(mf) == [("bot1", "Ember"), ("bot2", "Breeze")]
+
+
+def test_load_exclude_ids(tmp_path):
+    ex = tmp_path / "exclude.json"
+    assert load_exclude_ids(ex) == set()
+    ex.write_text(json.dumps({"ids": ["bot2", " bot3 ", ""]}))
+    assert load_exclude_ids(ex) == {"bot2", "bot3"}
+    ex.write_text(json.dumps(["bot5"]))
+    assert load_exclude_ids(ex) == {"bot5"}
+    ex.write_text("not json")
+    assert load_exclude_ids(ex) == set()
 
 
 def test_social_feed_persists_and_snapshots(tmp_path):

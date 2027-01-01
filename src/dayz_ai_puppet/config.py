@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     bots_manifest_file: str = (
         "/var/home/a/dayz-server/profiles/DayZAIPuppet/bots/manifest.json"
     )
+    bots_exclude_file: str = (
+        "/var/home/a/dayz-server/profiles/DayZAIPuppet/bots/exclude.json"
+    )
     bots_social_cooldown_s: float = 28.0
     bots_llm_min_interval_s: float = 12.0
     bots_llm_workers: int = 12
