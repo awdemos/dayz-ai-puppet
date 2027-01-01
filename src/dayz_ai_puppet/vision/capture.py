@@ -120,21 +120,27 @@ class DayZVision:
             ids = [int(s) for s in search.stdout.split() if s.isdigit()]
             if not ids:
                 return None
-            chosen = ids[-1]
-            if len(ids) > 1:
-                for wid in ids:
-                    nm = subprocess.run(
-                        [tool, "getwindowname", str(wid)],
-                        capture_output=True, text=True, timeout=5, env=env,
-                    ).stdout.strip()
-                    if nm == self.window_name:
-                        chosen = wid
-                        break
-                    if "launcher" in nm.lower() and wid == chosen:
-                        others = [x for x in ids if x != wid]
-                        if others:
-                            chosen = others[-1]
-            return chosen
+            named: list[tuple[int, str]] = []
+            for wid in ids:
+                nm = subprocess.run(
+                    [tool, "getwindowname", str(wid)],
+                    capture_output=True, text=True, timeout=5, env=env,
+                ).stdout.strip()
+                named.append((wid, nm))
+            # The launcher substring-matches "DayZ" and a lone launcher window
+            # previously hijacked vision as if it were gameplay (F2); never
+            # accept launcher-named windows, and never fall back to an
+            # unverified window when the name check comes up empty.
+            live = [(wid, nm) for wid, nm in named if "launcher" not in nm.lower()]
+            if not live:
+                return None
+            exact = [wid for wid, nm in live if nm == self.window_name]
+            if exact:
+                return exact[-1]
+            sub = [wid for wid, nm in live if self.window_name.lower() in nm.lower()]
+            if sub:
+                return sub[-1]
+            return None
         except Exception as exc:
             log.debug("window id lookup failed: %s", exc)
             return None

@@ -571,9 +571,9 @@ class DayZInput:
         x11 and uinput keyboard backends, so route on the driver type, not
         the flag.
         """
-        if isinstance(self._driver, _X11Driver):
-            assert self._driver is not None
-            return self._driver
+        drv = self._driver
+        if drv is not None and hasattr(drv, "relative_move") and hasattr(drv, "mouse_down"):
+            return drv
         if self._xmouse is None:
             display = getattr(self._driver, "display", "") or ""
             self._xmouse = _X11Driver(display=display)
