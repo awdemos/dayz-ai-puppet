@@ -52,7 +52,16 @@ class Settings(BaseSettings):
     planner_api_key: str = "none"
     planner_model: str = "ThinkingCap-Qwen4-35B-A3B-Q4_K_M"
     planner_max_tokens: int = 256
-    vision_every_n_ticks: int = 0
+    # Vision: every N live ticks, capture the game window and ask the vision
+    # model for a scene description. 0 = disabled (text planner only).
+    # Default endpoint is the local DGX Spark vLLM (vision-capable NVFP4
+    # build of the same planner model); the Mac Studio llama.cpp pool is
+    # text-only. Local models only -- no paid APIs.
+    vision_every_n_ticks: int = 6
+    vision_base_url: str = "http://192.168.2.4:8320/v1"
+    vision_model: str = "ThinkingCap-Qwen4-35B-A3B-NVFP4"
+    vision_api_key: str = "none"
+    vision_max_tokens: int = 400
     nav_target_name: str = ""
     nav_target_x: float = 0.0
     nav_target_z: float = 0.0
