@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from openai import OpenAI
@@ -65,6 +68,80 @@ VOICE_PROMPT = (
 )
 
 
+class GoalProgress:
+    """Stage counters for the live survival mission (water -> food -> shelter).
+
+    Stages complete in order from game state; night/heal/zombie counters make
+    the goal-directed behaviour visible in the decisions log.
+    """
+
+    WATER_DONE = 350.0
+    FOOD_DONE = 350.0
+    SAFE_HEALTH = 65.0
+    NIGHT_ZOMBIE_M = 30.0
+
+    def __init__(self) -> None:
+        self.water_done = False
+        self.food_done = False
+        self.shelter_safe = False
+        self.heals = 0
+        self.night_ticks = 0
+        self.night_zombie_near = 0
+        self.last_action = ""
+
+    def update(self, gs: Any) -> dict[str, Any]:
+        if not self.water_done and float(getattr(gs, "water", 0.0)) >= self.WATER_DONE:
+            self.water_done = True
+        fed = float(getattr(gs, "energy", 0.0)) >= self.FOOD_DONE
+        if self.water_done and not self.food_done and fed:
+            self.food_done = True
+        tod = str(getattr(gs, "time_of_day", "") or "").lower()
+        is_night = "night" in tod or "evening" in tod or "dusk" in tod
+        if is_night:
+            self.night_ticks += 1
+            threats = getattr(gs, "nearby_entities", None) or []
+            for e in threats:
+                if (
+                    isinstance(e, dict)
+                    and str(e.get("type", "")).lower() == "zombie"
+                    and float(e.get("distance", 999.0)) <= self.NIGHT_ZOMBIE_M
+                ):
+                    self.night_zombie_near += 1
+                    break
+        # Shelter proxy: made it to night alive, healthy, unbothered by zombies.
+        healthy = float(getattr(gs, "health", 0.0)) >= self.SAFE_HEALTH
+        if is_night and healthy and not getattr(gs, "bleeding", False):
+            self.shelter_safe = True
+        return self.to_dict()
+
+    def note_action(self, action: str) -> None:
+        self.last_action = action
+        if action == "heal":
+            self.heals += 1
+
+    @property
+    def stage(self) -> str:
+        if not self.water_done:
+            return "water"
+        if not self.food_done:
+            return "food"
+        if not self.shelter_safe:
+            return "shelter"
+        return "done"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage": self.stage,
+            "water_done": self.water_done,
+            "food_done": self.food_done,
+            "shelter_safe": self.shelter_safe,
+            "heals": self.heals,
+            "night_ticks": self.night_ticks,
+            "night_zombie_near": self.night_zombie_near,
+            "last_action": self.last_action,
+        }
+
+
 class LivePlanner:
     def __init__(
         self,
@@ -73,11 +150,20 @@ class LivePlanner:
         persona_style: str = "",
         compact: bool = False,
         extra_base_urls: list[str] | None = None,
+        vision_capture: Callable[[], str] | None = None,
     ) -> None:
         self.settings = settings
         self.persona = persona
         self.persona_style = persona_style
         self.compact = compact
+        self.vision_capture = vision_capture
+        self._vision_obj: Any = None
+        self.vision_client: Any = None
+        self.vision_model = str(getattr(settings, "vision_model", "") or "")
+        self.vision_every_n_ticks = int(getattr(settings, "vision_every_n_ticks", 0) or 0)
+        self._tick = 0
+        self.progress = GoalProgress()
+        self.last_vision_info: dict[str, Any] | None = None
         self.client = OpenAI(
             api_key=settings.planner_api_key or "none",
             base_url=settings.planner_base_url,
@@ -156,7 +242,46 @@ class LivePlanner:
             *self._extra_endpoints,
         ]
 
-    def _call(self, system: str, user: str, max_tokens: int) -> str:
+    def _vision_enabled(self) -> bool:
+        return self.vision_every_n_ticks > 0 and bool(
+            str(getattr(self.settings, "vision_base_url", "") or "")
+        )
+
+    def _get_vision_client(self) -> Any:
+        if self.vision_client is None:
+            self.vision_client = OpenAI(
+                api_key=str(getattr(self.settings, "vision_api_key", "") or "none"),
+                base_url=str(self.settings.vision_base_url),
+                timeout=90.0,
+                max_retries=0,
+            )
+        return self.vision_client
+
+    def capture_frame(self) -> str:
+        """Return a base64 data-URL JPEG of the game window (DayZVision)."""
+        if self.vision_capture is not None:
+            return self.vision_capture()
+        if self._vision_obj is None:
+            from dayz_ai_puppet.vision.capture import DayZVision
+
+            self._vision_obj = DayZVision(
+                width=int(getattr(self.settings, "capture_width", 1280)),
+                height=int(getattr(self.settings, "capture_height", 720)),
+                monitor=int(getattr(self.settings, "capture_monitor", 1)),
+                quality=int(getattr(self.settings, "capture_quality", 85)),
+                display=str(getattr(self.settings, "x_display", "") or ""),
+                window_name=str(getattr(self.settings, "window_name", "") or ""),
+            )
+        return self._vision_obj.capture_base64()
+
+    def _call(
+        self, system: str, user: str, max_tokens: int, image_b64: str = ""
+    ) -> str:
+        if image_b64 and self._vision_enabled():
+            try:
+                return self._call_vision(system, user, max_tokens, image_b64)
+            except Exception as exc:
+                log.warning("vision planner call failed, falling back to text: %s", exc)
         eps = self._endpoints()
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         extra = {"chat_template_kwargs": {"enable_thinking": False}}
@@ -215,6 +340,27 @@ class LivePlanner:
         assert last_exc is not None
         raise last_exc
 
+    def _call_vision(self, system: str, user: str, max_tokens: int, image_b64: str) -> str:
+        client = self._get_vision_client()
+        msgs = [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user},
+                    {"type": "image_url", "image_url": {"url": image_b64}},
+                ],
+            },
+        ]
+        resp = client.chat.completions.create(
+            model=self.vision_model,
+            messages=msgs,
+            temperature=0.2,
+            max_tokens=max_tokens,
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        )
+        return (resp.choices[0].message.content or "").strip()
+
     def state_summary(self, gs: GameState, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         if self.compact:
             d = {
@@ -268,8 +414,6 @@ class LivePlanner:
         if not path:
             return {}
         try:
-            from pathlib import Path
-
             f = Path(path)
             if not f.exists():
                 return {}
@@ -289,22 +433,88 @@ class LivePlanner:
             pass
         return {}
 
+    def _decisions_log_path(self) -> Path | None:
+        configured = str(getattr(self.settings, "decision_log_file", "") or "")
+        if configured:
+            return Path(configured)
+        # Default is the live profile dir; never write there from tests.
+        import sys
+
+        if "pytest" in sys.modules:
+            return None
+        return Path(self.goal_file).parent / "decisions.jsonl"
+
+    def _log_decision(
+        self,
+        gs: GameState,
+        action: str,
+        params: dict[str, Any],
+        vision_used: bool,
+        progress: dict[str, Any],
+    ) -> None:
+        try:
+            rec: dict[str, Any] = {
+                "ts": round(time.time(), 3),
+                "source": "live_planner",
+                "action": action,
+                "params": params,
+                "pos": [round(float(v), 1) for v in gs.position],
+                "health": round(float(gs.health), 1),
+                "goal_progress": progress,
+                "vision": self.last_vision_info if vision_used else None,
+            }
+            p = self._decisions_log_path()
+            if p is None:
+                return
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception as exc:
+            log.debug("planner decision log write failed: %s", exc)
+
     def decide(
         self,
         gs: GameState,
         extra: dict[str, Any] | None = None,
         lessons: list[str] | None = None,
     ) -> dict[str, Any]:
+        self._tick += 1
+        progress = self.progress.update(gs)
         user_obj: dict[str, Any] = {
             "state": self.state_summary(gs, extra),
             "lessons": (lessons or [])[-3:],
         }
         mission = self._mission_context()
         if mission:
+            mission["progress"] = progress
             user_obj["mission"] = mission
+
+        image_b64 = ""
+        self.last_vision_info = None
+        vision_used = False
+        if self._vision_enabled() and self._tick % self.vision_every_n_ticks == 0:
+            try:
+                image_b64 = self.capture_frame()
+                if image_b64:
+                    vision_used = True
+                    self.last_vision_info = {
+                        "tick": self._tick,
+                        "model": self.vision_model,
+                        "bytes_b64": len(image_b64),
+                        "head": image_b64[:48],
+                    }
+            except Exception as exc:
+                log.warning("vision capture failed: %s", exc)
+
+        result: dict[str, Any] = {"action": "move", "params": {"forward": 0.8, "duration": 4.0}}
         for _ in range(2):
             try:
-                text = self._call(self.decide_prompt, json.dumps(user_obj, ensure_ascii=False), 260)
+                text = self._call(
+                    self.decide_prompt,
+                    json.dumps(user_obj, ensure_ascii=False),
+                    260,
+                    image_b64=image_b64,
+                )
                 m = re.search(r"\{.*\}", text, flags=re.S)
                 if not m:
                     continue
@@ -315,10 +525,19 @@ class LivePlanner:
                 params = data.get("params") or {}
                 if not isinstance(params, dict):
                     params = {}
-                return {"action": act, "params": params}
+                result = {"action": act, "params": params}
+                break
             except Exception as exc:
                 log.warning("planner call failed: %s", exc)
-        return {"action": "move", "params": {"forward": 0.8, "duration": 4.0}}
+        self.progress.note_action(str(result.get("action", "")))
+        self._log_decision(
+            gs,
+            str(result.get("action", "")),
+            result.get("params") or {},
+            vision_used,
+            self.progress.to_dict(),
+        )
+        return result
 
     def reply_speech(
         self,
