@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import math
@@ -62,6 +63,7 @@ class DayZAILoop:
         self._last_look_cmd_time: float = 0.0
         self._look_since_last_move: bool = False
         self._last_bridge_payload: dict[str, Any] | None = None
+        self._blank_streak = 0
         self.nav_target: Landmark | None = None
         if settings.nav_target_x != 0.0 or settings.nav_target_z != 0.0:
             self.nav_target = Landmark(
@@ -224,8 +226,19 @@ class DayZAILoop:
         if not planner_tick:
             screenshot_b64 = self.vision.capture_base64()
             if getattr(self.vision, "last_capture_blank", False) is True:
-                log.warning("captured frame is black; skipping LLM call")
+                self._blank_streak += 1
+                if self._blank_streak == 1:
+                    log.warning("captured frame is black; skipping LLM call")
+                elif self._blank_streak % 10 == 0:
+                    log.error(
+                        "vision blank for %d consecutive captures (window=%r display=%s); "
+                        "spectator video stays down until a real window appears",
+                        self._blank_streak,
+                        self.settings.window_name,
+                        self.settings.x_display,
+                    )
                 return
+            self._blank_streak = 0
 
         lessons: list[str] = []
         if game_state_obj.position != (0.0, 0.0, 0.0):
@@ -452,8 +465,14 @@ class DayZAILoop:
         path = Path(self.settings.server_command_file)
         tmp = path.with_suffix(path.suffix + ".tmp")
         self._last_bridge_payload = payload
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        tmp.replace(path)
+        # flock on a sidecar: the viewer's rally writer takes the same lock so
+        # read-modify-write cannot interleave with our atomic replace.
+        lock_path = path.with_suffix(path.suffix + ".lock")
+        with open(lock_path, "a+") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            tmp.replace(path)
+            fcntl.flock(lf, fcntl.LOCK_UN)
 
     def _execute_action(self, action: Any) -> None:
         atype = action.type
