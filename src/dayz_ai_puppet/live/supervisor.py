@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import json
 import logging
 import math
@@ -29,6 +30,19 @@ log = logging.getLogger(__name__)
 
 SERVER_DIR = Path("/var/home/a/dayz-server")
 PROFILE_DIR = SERVER_DIR / "profiles" / "DayZAIPuppet"
+
+# A captured client frame is considered static (frozen) only after this many
+# seconds of an identical md5. 180s tolerates legit static scenes (menus,
+# loading screens) while still catching a hung render loop.
+FREEZE_STATIC_THRESHOLD_S = 180.0
+
+
+def _read_cmdline(pid: int) -> str:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return ""
+    return " ".join(x.decode("utf-8", errors="replace") for x in raw.split(b"\0") if x)
 
 
 def argv_has_exe(argv: list[str], exe_name: str) -> bool:
@@ -363,8 +377,9 @@ class LiveRuntime:
                 ):
                     log.warning("Frozen DayZ client frame detected; restarting client cleanly")
                     self._audit({"ts": round(time.time(), 3), "event": "client_frozen_restart"})
-                    cleanup_stale_dayz_client_processes()
+                    self._restart_dayz_client()
                     self._freeze_sig = None
+                    self._placed_window = False
                     live_game_first_seen = 0.0
                     last_launch_ts = 0.0
                     continue
@@ -459,15 +474,76 @@ class LiveRuntime:
         return fallback
 
     def _client_is_frozen(self, wid: int, now: float) -> bool:
+        """True when the captured client frame is byte-identical for >= 180s.
+
+        Uses md5 of the downscaled frame (stable across processes/restarts,
+        unlike builtin hash() which is salted per interpreter) so the freeze
+        signal survives supervisor restarts and is comparable deterministically.
+        """
         im = self._grab_window_image(wid, "freeze-check.png")
         if im is None:
             return False
-        sig = hash(im.resize((64, 36)).tobytes())
+        sig = hashlib.md5(im.resize((64, 36)).tobytes()).hexdigest()
         prev = getattr(self, "_freeze_sig", None)
         if prev is None or prev[0] != sig:
             self._freeze_sig = (sig, now)
             return False
-        return now - prev[1] > 28.0
+        return now - prev[1] >= FREEZE_STATIC_THRESHOLD_S
+
+    def _restart_dayz_client(self) -> None:
+        """Restart ONLY the DayZ game client (Proton/steam tree), never the puppet.
+
+        The puppet python runs under dayz-ai-puppet.service and must stay up.
+        The game client is the Steam/Proton process tree for AppId 221100: find
+        it via ps-equivalent /proc scan, PID-targeted kill, then relaunch exactly
+        as dayz-client-watch did (systemd-run --user --collect on start-client.sh).
+        """
+        pids = scan_pids_for_exe("DayZ_x64.exe") + scan_pids_for_exe("DayZLauncher.exe")
+        pids += [
+            int(e)
+            for e in os.listdir("/proc")
+            if e.isdigit()
+            and (
+                Path(f"/proc/{e}/comm").read_text(errors="ignore").strip()
+                if Path(f"/proc/{e}/comm").exists()
+                else ""
+            )
+            in ("steam", "proton", "wineserver")
+            and "221100" in _read_cmdline(e)
+        ]
+        for pid in sorted(set(pids)):
+            if pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        time.sleep(3.0)
+        for pid in sorted(set(pids)):
+            if pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        cleanup_stale_dayz_client_processes()
+        unit = f"dayz-client-watch-{int(time.time())}.service"
+        subprocess.Popen(
+            [
+                "systemd-run",
+                "--user",
+                f"--unit={unit}",
+                "--collect",
+                f"--setenv=DISPLAY={self.wm.display}",
+                "--setenv=WAYLAND_DISPLAY=",
+                str(SERVER_DIR / "start-client.sh"),
+            ],
+            cwd=str(SERVER_DIR),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self._audit({"ts": round(time.time(), 3), "event": "dayz_client_restart_watch"})
 
     def _grab_window_image(self, wid: int, name: str) -> Any:
         from PIL import Image
@@ -516,6 +592,12 @@ class LiveRuntime:
         return "none"
 
     def _handle_dead(self, gs: Any) -> None:
+        """Respawn via keyboard: X11 XTEST Return+Space reaches the game; mouse clicks do not.
+
+        Verified live 2026-12-31: press('Return') then press('space') via the X11 driver
+        respawned the puppet (health 0 -> 99.4). Mouse clicks at the respawn UI stack do
+        not reach the game through uinput/XTEST, so we never rely on them here.
+        """
         now = time.monotonic()
         if not hasattr(self, "_dead_first_seen") or self._dead_first_seen == 0.0:
             self._dead_first_seen = now
@@ -529,11 +611,38 @@ class LiveRuntime:
             return
         self.wm.focus_window_id(wid)
         time.sleep(0.2)
+        # Dismiss any blocking overlay first, then confirm respawn with Return, then Space.
         self.wm.press_key_held("Escape", 0.2)
-        time.sleep(0.8)
-        w, h = self.wm.window_size(wid)
-        self.wm.click_held_in_window(wid, int(w * 0.84), int(h * 0.84), 0.2)
-        self._audit({"ts": round(time.time(), 3), "event": "dead_respawn_click"})
+        time.sleep(0.5)
+        self.wm.press_key_held("Return", 0.2)
+        time.sleep(0.6)
+        self.wm.press_key_held("space", 0.2)
+        self._audit({"ts": round(time.time(), 3), "event": "dead_respawn_keys"})
+        # Verify respawn took: health > 0 within 120s of first death detection.
+        self._verify_respawn(gs)
+
+    def _verify_respawn(self, gs: Any) -> None:
+        """Poll bridge state until health > 0; restart client cleanly if respawn stalls."""
+        deadline = time.monotonic() + 120.0
+        while time.monotonic() < deadline and self._running:
+            fresh = self.bridge.get_state()
+            if fresh.connected and fresh.health > 0:
+                self._dead_first_seen = 0.0
+                self._audit(
+                    {
+                        "ts": round(time.time(), 3),
+                        "event": "respawn_confirmed",
+                        "health": round(float(fresh.health), 1),
+                    }
+                )
+                return
+            self._stop_event.wait(3.0)
+        # Respawn stalled: clean client restart (same path as freeze recovery).
+        log.warning("Respawn not confirmed within 120s; restarting client cleanly")
+        self._audit({"ts": round(time.time(), 3), "event": "respawn_stalled_restart"})
+        cleanup_stale_dayz_client_processes()
+        self._freeze_sig = None
+        self._dead_first_seen = 0.0
 
     def _on_speech_start(self) -> None:
         try:
@@ -545,6 +654,29 @@ class LiveRuntime:
         log.info("Player voice heard (priority=%s): %s", priority, text)
         if self.dialogue is not None:
             self.dialogue.enqueue_heard(text, priority=priority)
+
+    def _check_frozen_while_playing(self) -> bool:
+        """Freeze check in the main run() loop (connected/playing state).
+
+        Throttled to one capture per 15s; on fire, restart ONLY the game client
+        process tree (puppet python under dayz-ai-puppet.service keeps running).
+        Returns True if a restart was triggered.
+        """
+        now = time.monotonic()
+        if now - getattr(self, "_last_freeze_check", 0.0) < 15.0:
+            return False
+        self._last_freeze_check = now
+        wid = self.wm.find_dayz_window()
+        if wid is None or Path(DRONE_MOUNT_HOLD_FLAG).exists():
+            return False
+        if not self._client_is_frozen(wid, now):
+            return False
+        log.warning("Frozen client frame during play; restarting DayZ client only")
+        self._audit({"ts": round(time.time(), 3), "event": "client_frozen_restart_run_loop"})
+        self._restart_dayz_client()
+        self._freeze_sig = None
+        self._placed_window = False
+        return True
 
     def run(self) -> None:
         if self.settings.voice_input_mode != "xtest":
@@ -612,8 +744,17 @@ class LiveRuntime:
                     self._stop_event.wait(2.0)
                     continue
 
+                if self._check_frozen_while_playing():
+                    self._write_status(gs, mode="client_frozen_restart")
+                    self.ensure_client()
+                    continue
+
                 self._last_mic_route_check(gs)
                 pos = gs.position
+                res_txt = str(getattr(gs, "last_action_result", "") or "").lower()
+                self.waypoints.note_blocked(
+                    "blocked" in res_txt or "collid" in res_txt or "partial" in res_txt
+                )
                 wname, wx, wz, wbearing, wdist = self.waypoints.target_for(pos)
                 wp = (wbearing, wdist, wname)
 

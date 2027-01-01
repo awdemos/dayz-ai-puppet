@@ -129,17 +129,36 @@ class PolicyDecision:
 
 class WaypointDirector:
     def __init__(
-        self, navigator: GPSNavigator | None = None, rank_offset: int = 0
+        self,
+        navigator: GPSNavigator | None = None,
+        rank_offset: int = 0,
+        commit_min_s: float = 90.0,
     ) -> None:
         self.navigator = navigator or GPSNavigator()
         self._rank_offset = max(0, int(rank_offset))
         self._recent_names: deque[str] = deque(maxlen=10)
         self._current: Landmark | None = None
+        # Hysteresis: once a target is committed, keep walking it for at least
+        # commit_min_s (or until arrival / sustained blocking) instead of
+        # re-deciding every tick and oscillating between waypoints.
+        self.commit_min_s = commit_min_s
+        self._commit_ts = 0.0
+        self._blocked_ticks = 0
 
-    def target_for(self, pos: tuple[float, float, float]) -> tuple[str, float, float, float, float]:
+    def note_blocked(self, blocked: bool) -> None:
+        self._blocked_ticks = self._blocked_ticks + 1 if blocked else 0
+
+    def target_for(
+        self, pos: tuple[float, float, float], now: float | None = None
+    ) -> tuple[str, float, float, float, float]:
+        if now is None:
+            now = time.monotonic()
         if self._current is not None:
             d = self.navigator.distance(pos, (self._current.x, 0.0, self._current.z))
-            if d > 70.0:
+            arrived = d <= 70.0
+            committed_long = now - self._commit_ts >= self.commit_min_s
+            sustained_block = self._blocked_ticks >= 2
+            if not (arrived or committed_long or sustained_block):
                 b = self.navigator.bearing(pos, (self._current.x, 0.0, self._current.z))
                 return (self._current.name, self._current.x, self._current.z, b, d)
 
@@ -157,6 +176,8 @@ class WaypointDirector:
             chosen = self.navigator.landmarks[0]
         self._current = chosen
         self._recent_names.append(chosen.name)
+        self._commit_ts = now
+        self._blocked_ticks = 0
         d = self.navigator.distance(pos, (chosen.x, 0.0, chosen.z))
         b = self.navigator.bearing(pos, (chosen.x, 0.0, chosen.z))
         return (chosen.name, chosen.x, chosen.z, b, d)
@@ -241,6 +262,14 @@ class SurvivalPolicy:
         self._loot_fail_until: dict[str, float] = {}
         self._last_loot_item = ""
         self._inv_full_until = 0.0
+        # Travel hysteresis (U-OSC): commit to a heading for travel_commit_min_s;
+        # direction reversals need sustained counter-evidence (2+ consecutive
+        # blocked ticks) or the commitment window expiring.
+        self.travel_commit_min_s = 20.0
+        self._travel_commit_ts = 0.0
+        self._travel_bearing = 0.0
+        self._counter_blocked = 0
+        self._last_counter_block_ts = 0.0
 
     def _is_stuck(self, gs: Any, now: float) -> bool:
         pos = gs.position
@@ -254,14 +283,17 @@ class SurvivalPolicy:
             self._anchor_pos = xy
             self._anchor_ts = now
             self._blocked_hits = 0
+            self._counter_blocked = 0
             return False
         result = str(getattr(gs, "last_action_result", "") or "").lower()
         if "blocked" in result or "partial" in result or "collid" in result:
             if now - self._last_blocked_inc_ts > 1.5:
                 self._last_blocked_inc_ts = now
                 self._blocked_hits += 1
+                self._counter_blocked += 1
         else:
             self._blocked_hits = 0
+            self._counter_blocked = 0
         stagnant_s = now - self._anchor_ts
         return self._blocked_hits >= 2 or stagnant_s > 8.0
 
@@ -472,7 +504,27 @@ class SurvivalPolicy:
                 )
         if waypoint is not None and gs.move_remaining < 2.0 and self._due("travel", 4.0):
             b, _wdist, wname = waypoint
+            diff = min(abs(b - self._travel_bearing), 360.0 - abs(b - self._travel_bearing))
+            reversal = diff > 90.0
+            committed = now_m - self._travel_commit_ts < self.travel_commit_min_s
+            if reversal and committed and self._counter_blocked < 2:
+                # Keep walking the committed heading; do not ping-pong.
+                self._last_move_bearing = self._travel_bearing
+                return PolicyDecision(
+                    action={
+                        "action": "move",
+                        "params": {
+                            "forward": 0.8,
+                            "duration": 4.0,
+                            "heading_bearing": round(self._travel_bearing, 1),
+                        },
+                    },
+                    reason=f"travel_committed_{wname}",
+                    social_player=social,
+                )
             self._last_move_bearing = b
+            self._travel_bearing = b
+            self._travel_commit_ts = now_m
             return PolicyDecision(
                 action={
                     "action": "move",
