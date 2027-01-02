@@ -64,19 +64,21 @@ def test_policy_speaking_holds_position_and_defends_close_zombie():
     assert p.step(gs, speaking=True).action["action"] == "attack"
 
 
-def test_policy_loot_and_move_to_nearby_item():
+def test_policy_loot_and_no_autonomous_move_to_item():
     p = _p()
     gs = GameState(hands_item="KitchenKnife", nearby_items=["SodaCan_Cola (5m E)"])
     d = p.step(gs)
     assert d.action["action"] == "loot" and d.action["params"]["item"] == "SodaCan_Cola"
 
+    # Mid-distance loot no longer triggers an autonomous move: the LLM
+    # planner decides whether to walk to it.
     p2 = _p()
     p2._last_llm_time = time.monotonic()
     gs2 = GameState(
         hands_item="KitchenKnife", nearby_items=["KitchenKnife (30m N)"], move_remaining=0.0
     )
     d2 = p2.step(gs2, waypoint=(180.0, 500.0, "Town"))
-    assert d2.action["action"] == "move" and d2.action["params"]["heading_bearing"] == 0
+    assert d2.action is None and d2.reason == "awaiting_plan"
 
 
 def test_policy_llm_cadence_and_waypoint_travel():
@@ -84,9 +86,9 @@ def test_policy_llm_cadence_and_waypoint_travel():
     gs = GameState(hands_item="KitchenKnife", move_remaining=0.0)
     d1 = p.step(gs, waypoint=(90.0, 600.0, "Chernogorsk"))
     assert d1.ask_llm is True
+    # Between planner calls the bot waits instead of auto-moving.
     d2 = p.step(gs, waypoint=(90.0, 600.0, "Chernogorsk"))
-    assert d2.action is not None and d2.action["params"]["heading_bearing"] == 90.0
-    assert "travel_" in d2.reason
+    assert d2.action is None and d2.reason == "awaiting_plan"
     gs.move_remaining = 10.0
     d3 = p.step(gs, waypoint=(90.0, 600.0, "Chernogorsk"))
     assert d3.action is None  # still walking segment

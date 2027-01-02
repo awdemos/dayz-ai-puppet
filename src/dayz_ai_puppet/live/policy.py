@@ -485,52 +485,8 @@ class SurvivalPolicy:
             self._last_llm_time = time.monotonic()
             return PolicyDecision(ask_llm=True, reason="planner_due", social_player=social)
 
-        if gs.move_remaining < 2.0 and self._due("loot_step", 4.5):
-            mid_loot = [gi for gi in items if useful(gi) and 14.0 < gi.distance_m <= 38.0]
-            if mid_loot:
-                target = min(mid_loot, key=lambda g: g.distance_m)
-                dist = max(5.0, target.distance_m - 8.0)
-                self._last_move_bearing = target.bearing_deg
-                return PolicyDecision(
-                    action={
-                        "action": "move",
-                        "params": {
-                            "forward": 1.0,
-                            "duration": round(dist / 5.0, 2),
-                            "heading_bearing": target.bearing_deg,
-                        },
-                    },
-                    reason=f"move_to_loot_{target.name}",
-                )
-        if waypoint is not None and gs.move_remaining < 2.0 and self._due("travel", 4.0):
-            b, _wdist, wname = waypoint
-            diff = min(abs(b - self._travel_bearing), 360.0 - abs(b - self._travel_bearing))
-            reversal = diff > 90.0
-            committed = now_m - self._travel_commit_ts < self.travel_commit_min_s
-            if reversal and committed and self._counter_blocked < 2:
-                # Keep walking the committed heading; do not ping-pong.
-                self._last_move_bearing = self._travel_bearing
-                return PolicyDecision(
-                    action={
-                        "action": "move",
-                        "params": {
-                            "forward": 0.8,
-                            "duration": 4.0,
-                            "heading_bearing": round(self._travel_bearing, 1),
-                        },
-                    },
-                    reason=f"travel_committed_{wname}",
-                    social_player=social,
-                )
-            self._last_move_bearing = b
-            self._travel_bearing = b
-            self._travel_commit_ts = now_m
-            return PolicyDecision(
-                action={
-                    "action": "move",
-                    "params": {"forward": 0.8, "duration": 4.0, "heading_bearing": round(b, 1)},
-                },
-                reason=f"travel_{wname}",
-                social_player=social,
-            )
-        return PolicyDecision(reason="moving_segment", social_player=social)
+        # LLM-driven play: no autonomous travel or loot-run reflexes. The bot
+        # stands still until the planner reasons about the next move(s); the
+        # planner_due branch above re-asks every planner_min_interval_s, and
+        # the stuck/water escapes above remain as mechanical unstickers only.
+        return PolicyDecision(reason="awaiting_plan", social_player=social)

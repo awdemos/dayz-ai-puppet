@@ -27,6 +27,11 @@ class AIPlayerManager
     protected ref array<EntityAI> m_TrackedZombies = new array<EntityAI>();
     protected bool m_PursueMelee = false;
     protected int m_MeleeCooldownTicks = 0;
+    // Surroundings scanning: while traveling, sweep the head left/right so the
+    // puppet surveys the environment instead of tunnel-visioning the ground.
+    protected bool m_ScanEnabled = true;
+    protected float m_ScanPhase = 0.0;
+    protected float m_ScanOffset = 0.0;
     protected static int s_AngleUnit = 0;
 
     static AIPlayerManager GetInstance()
@@ -1046,7 +1051,27 @@ class AIPlayerManager
 
         if (m_TargetBearing >= 0.0)
         {
-            m_AIPlayer.SetDirection(Vector(SinDeg(m_TargetBearing), 0.0, CosDeg(m_TargetBearing)));
+            float lookBearing = m_TargetBearing;
+            if (m_ScanEnabled && !m_PursueMelee)
+            {
+                // Sweep the view +/-35 degrees around the travel bearing so the
+                // puppet surveys its surroundings instead of tunnel-visioning.
+                // Slower sweep while standing (planner thinking) than walking.
+                float sweepRate = m_MoveRemaining > 0.05 ? 2.5 : 0.8;
+                m_ScanPhase += sweepRate;
+                if (m_ScanPhase >= 360.0)
+                    m_ScanPhase -= 360.0;
+                m_ScanOffset = SinDeg(m_ScanPhase) * 35.0;
+                lookBearing = m_TargetBearing + m_ScanOffset;
+                // Slight upward pitch (y > 0) so the head surveys the horizon
+                // and skyline instead of staring at the ground in front.
+                m_AIPlayer.SetDirection(Vector(SinDeg(lookBearing), 0.12, CosDeg(lookBearing)));
+            }
+            else
+            {
+                m_ScanOffset = 0.0;
+                m_AIPlayer.SetDirection(Vector(SinDeg(lookBearing), 0.0, CosDeg(lookBearing)));
+            }
         }
 
         if (m_MeleeCooldownTicks > 0)

@@ -191,6 +191,9 @@ def _travel_policy() -> SurvivalPolicy:
 
 
 def test_policy_travel_hysteresis_no_pingpong():
+    # Travel reflexes were removed: the bot is LLM-driven. With no planner
+    # answer due, the policy must never emit an autonomous move toward a
+    # waypoint — it waits (awaiting_plan) instead of tapping movement keys.
     p = _travel_policy()
     t = [time.monotonic()]
     gs = GameState(connected=True, health=100.0, move_remaining=0.0)
@@ -199,29 +202,15 @@ def test_policy_travel_hysteresis_no_pingpong():
         patch.object(p, "_is_stuck", lambda g, n: False),
     ):
         d1 = p.step(gs, waypoint=(90.0, 500.0, "East"))
-        assert d1.reason == "travel_East" and d1.action["params"]["heading_bearing"] == 90.0
+        assert d1.action is None and d1.reason == "awaiting_plan"
         t[0] += 5.0
-        # opposite waypoint within commitment window, no blocked evidence:
-        # keep committed heading instead of reversing
         d2 = p.step(gs, waypoint=(270.0, 500.0, "West"))
-        assert d2.reason.startswith("travel_committed_")
-        assert d2.action["params"]["heading_bearing"] == 90.0
-        # sustained counter-evidence (2+ consecutive blocked ticks): reverse
+        assert d2.action is None and d2.reason == "awaiting_plan"
+        # even with stale blocked evidence and no commitment, no reflex move
         p._counter_blocked = 2
-        t[0] += 5.0
-        d3 = p.step(gs, waypoint=(270.0, 500.0, "West"))
-        assert d3.reason == "travel_West"
-        assert d3.action["params"]["heading_bearing"] == 270.0
-        # re-committed: another immediate reversal is held again
-        p._counter_blocked = 0
-        t[0] += 5.0
-        d4 = p.step(gs, waypoint=(90.0, 500.0, "East"))
-        assert d4.reason.startswith("travel_committed_")
-        assert d4.action["params"]["heading_bearing"] == 270.0
-        # commitment expiry allows reversal without block evidence
-        t[0] += p.travel_commit_min_s + 1.0
-        d5 = p.step(gs, waypoint=(90.0, 500.0, "East"))
-        assert d5.reason == "travel_East"
+        t[0] += p.travel_commit_min_s + 5.0
+        d3 = p.step(gs, waypoint=(90.0, 500.0, "East"))
+        assert d3.action is None and d3.reason == "awaiting_plan"
 
 
 def test_policy_counter_blocked_counts_consecutive_only():
