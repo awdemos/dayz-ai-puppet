@@ -22,6 +22,7 @@ from dayz_ai_puppet.bots.negotiation import (
 from dayz_ai_puppet.live.bridge import ALLOWED_BRIDGE_ACTIONS
 from dayz_ai_puppet.live.planner import LivePlanner
 from dayz_ai_puppet.live.policy import SurvivalPolicy, WaypointDirector
+from dayz_ai_puppet.memory.experience import ExperienceMemory
 from dayz_ai_puppet.server.state_client import GameState
 
 log = logging.getLogger(__name__)
@@ -47,7 +48,9 @@ def persona_decide_system(name: str, style: str) -> str:
     return (
         AI_AGENT_CORE_DIRECTIVE + "\n"
         f"Your survivor character name is {name}. Personality style: {style}\n"
-        'Return ONLY one JSON object: '
+        "You carry lessons from your past lives in the lessons field. Use them: avoid the "
+        "places, causes, and situations that killed you before, and repeat what kept you alive.\n"
+        "Return ONLY one JSON object: "
         '{"thought":"short survival reason","action":"<name>","params":{...}}\n'
         'Actions: move {"forward":0.8,"duration":3-5,"heading_bearing":0-360}, '
         'loot {"item":"ClassName"}, equip {"item":""}, attack {}, '
@@ -61,9 +64,7 @@ def persona_social_system(name: str, style: str) -> str:
     return (
         f"You are an AI agent survivor named {name} in the game DayZ. "
         "Your main goal is staying alive and learning to survive better. "
-        "Personality: "
-        + style
-        + "\n"
+        "Personality: " + style + "\n"
         "Speak naturally as a cautious survivor: you may cooperate, trade, and make friends, "
         "but never give up supplies or safety just to please someone. "
         "Write ONLY your spoken line: no markdown, no quotation marks, no stage directions, "
@@ -428,6 +429,15 @@ class BotAgent:
         self.seq = random.randint(1, 500_000_000)
         self.chat_seq = random.randint(1, 500_000_000)
         self.book = RelationshipBook((base_dir or Path("/tmp")) / bot_id / "relationships.json")
+        # Self-learning: this survivor's own deaths and successes, fed back into the planner.
+        self.experience = ExperienceMemory(
+            str((base_dir or Path("/tmp")) / bot_id / "experience.json")
+        )
+        self.was_alive = False
+        self.life_start_ts = 0.0
+        self.last_seen_kills = 0
+        self.next_milestone_s = 1800.0
+        self.last_gs: GameState | None = None
         self.social_meta: dict[str, str] = {}
         self.last_book_save = 0.0
         self.policy_last_reason = ""
@@ -695,6 +705,81 @@ class BotSupervisor:
         w = command_to_wire(str(action.get("action", "stop")), action.get("params") or {})
         self._pending[ag.bot_id] = (ag.next_seq(), now_m, w)
 
+    @staticmethod
+    def _infer_death_cause(gs: GameState) -> str:
+        targets = " ".join(gs.nearby_targets or []).lower()
+        if gs.bleeding and gs.blood < 3000:
+            return "blood loss"
+        if "zombie" in targets or "infected" in targets:
+            return "infected"
+        if gs.recent_damage > 0 and "player" in targets:
+            return "another survivor"
+        if gs.water <= 5:
+            return "dehydration"
+        if gs.energy <= 5:
+            return "starvation"
+        return "unknown injuries"
+
+    def _note_experience(self, ag: BotAgent, gs: GameState, is_up: bool, alive_s: float) -> None:
+        """Record this life's outcomes so future planner calls learn from them."""
+        if is_up:
+            ag.was_alive = True
+            ag.last_gs = gs
+            if not ag.life_start_ts:
+                ag.life_start_ts = time.time()
+            if gs.zombies_killed > ag.last_seen_kills:
+                n = gs.zombies_killed - ag.last_seen_kills
+                ag.experience.record_success(
+                    "kill",
+                    gs.position,
+                    f"Fought off {n} infected near ({gs.position[0]:.0f},{gs.position[2]:.0f}) "
+                    "while scavenging; keep distance and keep moving",
+                )
+                ag.last_seen_kills = gs.zombies_killed
+            if alive_s >= ag.next_milestone_s:
+                mins = int(alive_s // 60)
+                ag.experience.record_success(
+                    "survive",
+                    gs.position,
+                    f"Survived {mins} minutes around ({gs.position[0]:.0f},{gs.position[2]:.0f}); "
+                    "this route and loot routine works",
+                )
+                ag.next_milestone_s += 1800.0
+        elif ag.was_alive:
+            ag.was_alive = False
+            # Death-state gs carries the terminal vitals; fall back to last alive
+            # state when the server stopped reporting (disconnect).
+            prev = gs if gs.connected else (ag.last_gs or gs)
+            cause = self._infer_death_cause(prev)
+            mins = int((time.time() - ag.life_start_ts) / 60) if ag.life_start_ts else 0
+            ag.experience.record_death(
+                cause,
+                prev.position,
+                lesson_learned=(
+                    f"Died of {cause} after {mins} min near "
+                    f"({prev.position[0]:.0f},{prev.position[2]:.0f}); avoid this spot and "
+                    "situation, play more cautiously here"
+                ),
+            )
+            ag.life_start_ts = 0.0
+            ag.last_seen_kills = gs.zombies_killed
+            ag.next_milestone_s = 1800.0
+
+    def _lesson_lines(self, ag: BotAgent, gs: GameState, limit: int = 5) -> list[str]:
+        lines: list[str] = []
+        seen: set[str] = set()
+        deaths = [x for x in ag.experience.lessons if x.event_type == "death"][-2:]
+        nearby = ag.experience.get_relevant_lessons(gs.position, limit=limit, max_distance=900.0)
+        for lesson in deaths + nearby:
+            s = str(lesson.summary).strip()
+            if not s or s in seen:
+                continue
+            seen.add(s)
+            lines.append(f"{lesson.event_type}: {s}")
+            if len(lines) >= limit:
+                break
+        return lines
+
     def _tick_agent_policy(
         self,
         ag: BotAgent,
@@ -729,6 +814,9 @@ class BotSupervisor:
                 "wp_b": round(wbearing),
                 "alive_s": round(self._alive_seconds.get(ag.bot_id, 0.0)),
             }
+            lessons = self._lesson_lines(ag, gs)
+            if lessons:
+                extra["lessons"] = lessons
             user_json = json.dumps(
                 {"state": self.planner.state_summary(gs, extra)}, ensure_ascii=False
             )
@@ -1170,6 +1258,7 @@ class BotSupervisor:
                     )
                     is_up = gs.connected and gs.health > 0
                     self._alive_seconds[ag.bot_id] = alive_s if is_up else -1.0
+                    self._note_experience(ag, gs, is_up, alive_s)
                     if not gs.connected or gs.health <= 0:
                         mode = "waiting_respawn_or_boot"
                     else:
@@ -1215,6 +1304,8 @@ class BotSupervisor:
                         "last_action_result": gs.last_action_result,
                         "last_said": ag.last_said,
                         "mode": mode,
+                        "lessons": len(ag.experience.lessons),
+                        "deaths": sum(1 for x in ag.experience.lessons if x.event_type == "death"),
                     }
                     if gs.connected and gs.health > 0:
                         self._tick_social_for_agent(ag, gs)

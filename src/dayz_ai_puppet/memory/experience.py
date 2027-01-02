@@ -28,10 +28,16 @@ class DeathRecord(Lesson):
 
 
 class ExperienceMemory:
-    def __init__(self, path: str = "data/experience_memory.json") -> None:
+    def __init__(self, path: str = "data/experience_memory.json", max_lessons: int = 300) -> None:
         self.path = Path(path)
+        self.max_lessons = max(10, int(max_lessons))
         self.lessons: list[Lesson] = []
         self.load()
+
+    def _append(self, lesson: Lesson) -> None:
+        self.lessons.append(lesson)
+        if len(self.lessons) > self.max_lessons:
+            self.lessons = self.lessons[-self.max_lessons :]
 
     def record_death(
         self,
@@ -48,7 +54,7 @@ class ExperienceMemory:
             cause=cause,
             screenshot_b64=screenshot_b64,
         )
-        self.lessons.append(record)
+        self._append(record)
         self.save()
         log.info("recorded death: %s at (%.0f,%.0f,%.0f)", cause, *position)
 
@@ -64,7 +70,7 @@ class ExperienceMemory:
             position=position,
             summary=details,
         )
-        self.lessons.append(lesson)
+        self._append(lesson)
         self.save()
         log.info("recorded success: %s — %s", event_type, details)
 

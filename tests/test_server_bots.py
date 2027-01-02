@@ -485,6 +485,7 @@ def test_human_trade_falls_back_to_supply_parcel_when_inventory_empty():
 def test_unacked_pending_command_not_overwritten_until_acked_or_timeout():
     settings = _settings(bots_base_dir="/tmp", bots_admin_port=0)
     from dayz_ai_puppet.bots.runtime import BotAgent
+
     sup = BotSupervisor.__new__(BotSupervisor)
     sup._pending = {}
     ag = BotAgent("bot1", "Ember", settings, 0)
@@ -536,3 +537,78 @@ def test_ai_agent_directive_and_life_tracker(tmp_path):
     lt2 = LifeTracker(st, hist)
     lt2.update("bot1", True, True, (25, 6, 20), now + 200.0)
     assert lt2.stats(now + 200.0)["currently_alive_bots"] == 1
+
+
+def _bare_supervisor(tmp_path):
+    settings = _settings(bots_base_dir=str(tmp_path), bots_admin_port=0)
+    sup = BotSupervisor.__new__(BotSupervisor)
+    return settings, sup
+
+
+def test_bot_experience_death_kill_and_milestone(tmp_path):
+    from dayz_ai_puppet.bots.runtime import BotAgent
+
+    settings, sup = _bare_supervisor(tmp_path)
+    ag = BotAgent("bot1", "Ember", settings, 0, base_dir=tmp_path)
+    gs_alive = GameState(
+        connected=True, health=80.0, position=(100.0, 6.0, 200.0), zombies_killed=2
+    )
+    sup._note_experience(ag, gs_alive, True, 10.0)
+    sup._note_experience(ag, gs_alive, True, 60.0)
+    # Kill delta recorded once, no duplicate on repeat ticks.
+    kills = [x for x in ag.experience.lessons if x.event_type == "kill"]
+    assert len(kills) == 1 and "2 infected" in kills[0].summary
+    # Milestone at 1800s.
+    sup._note_experience(ag, gs_alive, True, 1801.0)
+    assert any(
+        x.event_type == "survive" and "30 minutes" in x.summary for x in ag.experience.lessons
+    )
+    # Death: bleeding + low blood => blood loss, recorded once per life.
+    gs_dead = GameState(
+        connected=True,
+        health=0.0,
+        bleeding=True,
+        blood=1200.0,
+        position=(100.0, 6.0, 200.0),
+        zombies_killed=2,
+    )
+    sup._note_experience(ag, gs_dead, False, -1.0)
+    sup._note_experience(ag, gs_dead, False, -1.0)
+    deaths = [x for x in ag.experience.lessons if x.event_type == "death"]
+    assert len(deaths) == 1
+    assert "blood loss" in deaths[0].summary
+    # Survives restart: memory reloads from disk.
+    ag2 = BotAgent("bot1", "Ember", settings, 0, base_dir=tmp_path)
+    assert len(ag2.experience.lessons) == len(ag.experience.lessons)
+
+
+def test_bot_experience_lesson_lines_and_prompt(tmp_path):
+    from dayz_ai_puppet.bots.runtime import BotAgent, persona_decide_system
+
+    settings, sup = _bare_supervisor(tmp_path)
+    ag = BotAgent("bot1", "Ember", settings, 0, base_dir=tmp_path)
+    assert "lessons" in persona_decide_system("Ember", "bold")
+    gs = GameState(connected=True, health=90.0, position=(100.0, 6.0, 200.0))
+    assert sup._lesson_lines(ag, gs) == []
+    far = GameState(connected=True, health=0.0, position=(9000.0, 6.0, 9000.0))
+    ag.experience.record_death("infected", far.position, lesson_learned="avoid the forest")
+    # Far-away death still surfaces (recent deaths are always relevant).
+    lines = sup._lesson_lines(ag, gs)
+    assert any("avoid the forest" in x for x in lines)
+    # Nearby successes surface too, deduped and capped.
+    for i in range(8):
+        ag.experience.record_success("kill", (101.0, 6.0, 201.0), f"kill lesson {i}")
+    lines = sup._lesson_lines(ag, gs, limit=4)
+    assert len(lines) == 4 and len(set(lines)) == 4
+
+
+def test_experience_memory_prunes(tmp_path):
+    from dayz_ai_puppet.memory.experience import ExperienceMemory
+
+    mem = ExperienceMemory(str(tmp_path / "exp.json"), max_lessons=20)
+    for i in range(30):
+        mem.record_success("kill", (float(i), 0.0, 0.0), f"l{i}")
+    assert len(mem.lessons) == 20
+    assert mem.lessons[-1].summary == "l29"
+    mem2 = ExperienceMemory(str(tmp_path / "exp.json"), max_lessons=20)
+    assert len(mem2.lessons) == 20
