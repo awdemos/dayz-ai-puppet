@@ -727,6 +727,11 @@ class BotSupervisor:
             ag.last_gs = gs
             if not ag.life_start_ts:
                 ag.life_start_ts = time.time()
+                # Align the milestone grid to this life's elapsed time so long
+                # lives do not retroactively record one milestone per tick, and
+                # baseline kills so pre-existing counters are not re-recorded.
+                ag.next_milestone_s = (int(alive_s) // 1800 + 1) * 1800.0
+                ag.last_seen_kills = gs.zombies_killed
             if gs.zombies_killed > ag.last_seen_kills:
                 n = gs.zombies_killed - ag.last_seen_kills
                 ag.experience.record_success(

@@ -551,15 +551,18 @@ def test_bot_experience_death_kill_and_milestone(tmp_path):
     settings, sup = _bare_supervisor(tmp_path)
     ag = BotAgent("bot1", "Ember", settings, 0, base_dir=tmp_path)
     gs_alive = GameState(
-        connected=True, health=80.0, position=(100.0, 6.0, 200.0), zombies_killed=2
+        connected=True, health=80.0, position=(100.0, 6.0, 200.0), zombies_killed=0
     )
     sup._note_experience(ag, gs_alive, True, 10.0)
-    sup._note_experience(ag, gs_alive, True, 60.0)
+    gs_killed = GameState(
+        connected=True, health=80.0, position=(100.0, 6.0, 200.0), zombies_killed=2
+    )
+    sup._note_experience(ag, gs_killed, True, 60.0)
     # Kill delta recorded once, no duplicate on repeat ticks.
     kills = [x for x in ag.experience.lessons if x.event_type == "kill"]
     assert len(kills) == 1 and "2 infected" in kills[0].summary
     # Milestone at 1800s.
-    sup._note_experience(ag, gs_alive, True, 1801.0)
+    sup._note_experience(ag, gs_killed, True, 1801.0)
     assert any(
         x.event_type == "survive" and "30 minutes" in x.summary for x in ag.experience.lessons
     )
@@ -580,6 +583,23 @@ def test_bot_experience_death_kill_and_milestone(tmp_path):
     # Survives restart: memory reloads from disk.
     ag2 = BotAgent("bot1", "Ember", settings, 0, base_dir=tmp_path)
     assert len(ag2.experience.lessons) == len(ag.experience.lessons)
+
+
+def test_bot_experience_no_retroactive_spam_on_long_life(tmp_path):
+    from dayz_ai_puppet.bots.runtime import BotAgent
+
+    settings, sup = _bare_supervisor(tmp_path)
+    ag = BotAgent("bot2", "Ash", settings, 0, base_dir=tmp_path)
+    # A 66-hour-old life with 37 pre-existing kills: first tick must record
+    # nothing retroactive, and later ticks only record new events.
+    gs = GameState(connected=True, health=90.0, position=(10.0, 6.0, 10.0), zombies_killed=37)
+    for _ in range(5):
+        sup._note_experience(ag, gs, True, 240_000.0)
+    assert ag.experience.lessons == []
+    gs2 = GameState(connected=True, health=90.0, position=(10.0, 6.0, 10.0), zombies_killed=38)
+    sup._note_experience(ag, gs2, True, 240_001.0)
+    kills = [x for x in ag.experience.lessons if x.event_type == "kill"]
+    assert len(kills) == 1 and "1 infected" in kills[0].summary
 
 
 def test_bot_experience_lesson_lines_and_prompt(tmp_path):
