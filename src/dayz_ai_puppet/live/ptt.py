@@ -116,7 +116,7 @@ class WindowManager:
     def find_launcher_window(self) -> int | None:
         return self.find_named_window("DayZ Launcher")
 
-    def place_and_focus(self, x: int = 20, y: int = 20, w: int = 1600, h: int = 900) -> bool:
+    def place_and_focus(self, x: int = 60, y: int = 30, w: int = 1600, h: int = 900) -> bool:
         wid = self.find_dayz_window()
         if wid is None:
             return False
